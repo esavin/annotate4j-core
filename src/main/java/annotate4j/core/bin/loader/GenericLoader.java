@@ -189,7 +189,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 try {
                     InputStreamLoader.injectVariable(obj, injectedVariable);
                 } catch (ResolveException e) {
-                    e.printStackTrace();
+                    throw new FieldReadException("Can not inject variables into " + clazz.getName(), e);
                 }
             }
         } catch (InstantiationException | IllegalAccessException e) {

@@ -197,7 +197,9 @@ if `InheritorNotFoundException` is raised it consults the configured
 `List<ExternalClassProvider>` (`setExternalClassProviders`). `CastHelperImpl.cast(parent, inheritor)`
 copies every field that carries `FieldOrder` from parent to inheritor through getter/setter
 pairs, throwing `ClassesNotInSameHierarchyException` if `parent.getClass().isInstance(inheritor)`
-is false.
+is false. A field that can not be copied (no matching getter/setter pair, or an accessor that
+fails) aborts the switch with `CastException` — a `FieldReadException` (issue 12) — instead of
+being printed to stderr and silently skipped.
 
 ### Injection
 `InputStreamLoader.injectVariable(Object injectable, Map<String, Object> injectedVariable)` walks
@@ -222,7 +224,11 @@ On the receiving side `InputStreamLoader.injectVariable` treats injection as bes
 `NoSuchMethodException` (the target class has no setter for that key) is caught and the variable
 is skipped, while `IllegalAccessException` / `InvocationTargetException` still raise
 `ResolveException`. `GenericLoader.readClassInstance` calls `InputStreamLoader.injectVariable(obj,
-injectedVariable)` on every newly created nested instance while `isNeedInjection` is set.
+injectedVariable)` on every newly created nested instance while `isNeedInjection` is set; a
+`ResolveException` raised there aborts the load — it is wrapped in
+`FieldReadException("Can not inject variables into " + clazz.getName(), e)` (issue 12) instead of
+being printed to stderr while the load continued with injection-dependent fields left at their
+defaults.
 
 ### Error handling
 - `FieldReadException` (src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java)
@@ -235,7 +241,8 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
   raised by `readNumber` at this commit, although `InputStreamLoader.readField` still catches it.
 - `ResolveException`, `ResolvedClassNotFoundException`, `OrderNotSpecifiedException`,
   `AnnotationNotSpecifiedException`, `WrongContainerSizeFieldException`,
-  `WrongContainerSizeFieldTypeException` and `UnspecifiedContainerSizeException` complete the
+  `WrongContainerSizeFieldTypeException`, `UnspecifiedContainerSizeException` and `CastException`
+  (a field-copy failure during a class switch, issue 12) complete the
   `annotate4j.core.bin.exceptions` package; `FieldWriteException`
   (src/main/java/annotate4j/core/bin/dump/exceptions/FieldWriteException.java) is the dump-side
   failure type.

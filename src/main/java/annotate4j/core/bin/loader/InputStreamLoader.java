@@ -14,13 +14,14 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Type;
 import java.util.*;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * @author Eugene Savin
  */
 public class InputStreamLoader extends GenericLoader {
-    //private Logger log = Logger.getLogger(InputStreamLoader.class.getName());
+    private static Logger log = Logger.getLogger(InputStreamLoader.class.getName());
 
 
     /**
@@ -54,7 +55,13 @@ public class InputStreamLoader extends GenericLoader {
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
                 methodsByField.put(f, m);
             } catch (NoSuchMethodException e) {
-
+                // skip it: a missing setter is legal for a container that already holds
+                // data — the loader fills the existing List/Map in place and never calls
+                // a setter. Every field kind that does need a setter fails later, at the
+                // point of use, with a FieldReadException; the lookup failure is logged
+                // so it is not silent (issue 12).
+                log.log(Level.FINE, "Can not find setter for field " + f.getName() + " in class "
+                        + instance.getClass().getName(), e);
             }
         }
 

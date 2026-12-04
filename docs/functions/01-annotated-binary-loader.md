@@ -104,9 +104,10 @@ sibling subclass; per-instance caches also keep concurrent loads independent and
 `Field` keys be garbage-collected together with the loader. Self-clones created for nested
 structures share the cache maps of their creator (issue 11), so all loaders of one load tree
 reuse the same resolved setters and a container of nested structures pays the lookup once per
-field. A missing setter is tolerated at that point (the `NoSuchMethodException` is swallowed
-in `readField`), so a field whose type is not settable now fails later with
-`FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`
+field. A missing setter is tolerated at that point — the `NoSuchMethodException` is caught in
+`readField` and logged at `FINE` (issue 12) — because a container field whose getter returns an
+already initialized `List`/`Map` never needs one; a field whose type is not settable fails later
+with `FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`
 instead of at lookup time; a public JavaBean setter is still mandatory for the value to be stored.
 In `GenericLoader.readContainer` `java.util.List`, arrays, `String.class` and `java.util.Map` are
 recognised; `readList` takes the element type from the field's generic parameter and

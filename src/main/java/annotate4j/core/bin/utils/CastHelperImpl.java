@@ -1,7 +1,9 @@
 package annotate4j.core.bin.utils;
 
 import annotate4j.core.bin.annotation.FieldOrder;
+import annotate4j.core.bin.exceptions.CastException;
 import annotate4j.core.bin.exceptions.ClassesNotInSameHierarchyException;
+import annotate4j.core.bin.exceptions.FieldReadException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -20,8 +22,10 @@ public class CastHelperImpl implements CastHelper {
      * @return inheritor type instance
      * @throws ClassesNotInSameHierarchyException
      *          if the objects not in same hierarchy
+     * @throws CastException
+     *          if a field value can not be copied to the inheritor
      */
-    public Object cast(Object parent, Object inheritor) throws ClassesNotInSameHierarchyException {
+    public Object cast(Object parent, Object inheritor) throws FieldReadException {
         if (parent == inheritor) {
             return parent;
         }
@@ -32,22 +36,18 @@ public class CastHelperImpl implements CastHelper {
 
         Field[] fields = parent.getClass().getDeclaredFields();
         for (int i = 0; i < fields.length; i++) {
+            if (fields[i].getAnnotation(FieldOrder.class) == null) {
+                continue;
+            }
             try {
-                if (fields[i].getAnnotation(FieldOrder.class) == null) {
-                    continue;
-                }
                 Method parentGetter = ReflectionHelper.getGetter(parent.getClass(), fields[i].getName());
                 Method childSetter = ReflectionHelper.getSetter(inheritor.getClass(), fields[i].getName(), fields[i].getType());
                 Object obj = parentGetter.invoke(parent);
                 childSetter.invoke(inheritor, obj);
-            } catch (NoSuchMethodException e) {
-                e.printStackTrace();       // TODO: add specific exception
-            } catch (IllegalAccessException e1) {
-                e1.printStackTrace();      // TODO: add specific exception
-            } catch (InvocationTargetException e2) {
-                e2.printStackTrace();        // TODO: add specific exception
+            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+                throw new CastException("Can not copy field " + fields[i].getName() + " from "
+                        + parent.getClass().getName() + " to " + inheritor.getClass().getName(), e);
             }
-
         }
 
 
