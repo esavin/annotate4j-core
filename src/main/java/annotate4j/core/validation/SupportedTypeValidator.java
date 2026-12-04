@@ -21,25 +21,29 @@ import java.util.logging.Logger;
 public class SupportedTypeValidator implements Validator {
     private static Logger log = Logger.getLogger(SupportedTypeValidator.class.getName());
 
-    private static Set<Class> processedClasses = new HashSet<Class>();
-    private static Set<Class> supportedClasses = new HashSet<Class>();
+    private static final Set<Class> SUPPORTED_SIMPLE_TYPES = new HashSet<Class>();
 
     static {
-        supportedClasses.add(int.class);
-        supportedClasses.add(Integer.class);
-        supportedClasses.add(short.class);
-        supportedClasses.add(Short.class);
-        supportedClasses.add(long.class);
-        supportedClasses.add(Long.class);
-        supportedClasses.add(byte.class);
-        supportedClasses.add(Byte.class);
-        supportedClasses.add(String.class);
-        supportedClasses.add(int[].class);
-        supportedClasses.add(byte[].class);
-        supportedClasses.add(long[].class);
-        supportedClasses.add(short[].class);
-
+        SUPPORTED_SIMPLE_TYPES.add(int.class);
+        SUPPORTED_SIMPLE_TYPES.add(Integer.class);
+        SUPPORTED_SIMPLE_TYPES.add(short.class);
+        SUPPORTED_SIMPLE_TYPES.add(Short.class);
+        SUPPORTED_SIMPLE_TYPES.add(long.class);
+        SUPPORTED_SIMPLE_TYPES.add(Long.class);
+        SUPPORTED_SIMPLE_TYPES.add(byte.class);
+        SUPPORTED_SIMPLE_TYPES.add(Byte.class);
+        SUPPORTED_SIMPLE_TYPES.add(String.class);
+        SUPPORTED_SIMPLE_TYPES.add(int[].class);
+        SUPPORTED_SIMPLE_TYPES.add(byte[].class);
+        SUPPORTED_SIMPLE_TYPES.add(long[].class);
+        SUPPORTED_SIMPLE_TYPES.add(short[].class);
     }
+
+    // Validation state is kept per validator instance (ValidatorImpl creates a new
+    // SupportedTypeValidator per validate() call), not in JVM-wide static fields.
+    private final Set<Class> processedClasses = new HashSet<Class>();
+    private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
+    private final Set<Class> inProgressClasses = new HashSet<Class>();
 
 
     @Override
@@ -47,7 +51,22 @@ public class SupportedTypeValidator implements Validator {
         if (processedClasses.contains(clazz)) {
             return;
         }
-        processedClasses.add(clazz);
+        if (!inProgressClasses.add(clazz)) {
+            // The class is already being validated up the call stack:
+            // a cycle in the type graph, break the recursion.
+            return;
+        }
+        try {
+            doValidate(clazz);
+            // Mark the class as processed only after a successful validation,
+            // so that a failed validation is not "remembered" as a passed one.
+            processedClasses.add(clazz);
+        } finally {
+            inProgressClasses.remove(clazz);
+        }
+    }
+
+    private void doValidate(Class clazz) throws ValidationException {
         boolean hasOrderedField = false;
         Field[] fields = clazz.getDeclaredFields();
         for (Field field : fields) {
