@@ -132,8 +132,13 @@ still gets the partial-instance handling of `readList`.
 
 `GenericLoader.getContainerSize(Field f)` returns `Long.MAX_VALUE` when the field carries no
 `ContainerSize` annotation; otherwise it uses `value()` or the getter of the counter field
-named by `fieldName()`, adding `corrector()`. A negative small counter value (greater than -256,
-i.e. in the range -1 to -255) is reinterpreted as a signed byte. A failure to invoke the counter getter is wrapped in
+named by `fieldName()`, adding `corrector()`. A negative total in the range -1 to -255 is the
+sign-extended form of an unsigned byte counter and is reinterpreted with `l & 0xFF` (so -56
+becomes 200); a negative total outside that range raises
+`FieldReadException("Negative container size ...")`. `readArray` additionally rejects a size
+greater than `Integer.MAX_VALUE` (including the `Long.MAX_VALUE` no-annotation fallback) with a
+`FieldReadException` before allocating, so an unsized array fails with a meaningful error
+instead of `NegativeArraySizeException`. A failure to invoke the counter getter is wrapped in
 `FieldReadException("Can not invoke getter ...")`; a missing getter still raises
 `WrongContainerSizeFieldException`.
 
@@ -144,8 +149,8 @@ greater than zero. The annotation itself is cached in the static
 cached as a `null` value and a `containsKey` test distinguishes "not looked up yet" from "no
 annotation", so the lookup costs one reflection call per field and yields `0`. A non-zero
 `SkipBytes.value()` wins; `0` falls back to the getter of `fieldName()`, whose numeric result is
-used as the count (a negative value in the range -1 to -255 is likewise reinterpreted as a
-signed byte).
+used as the count (a negative value in the range -1 to -255 is likewise reinterpreted as an
+unsigned byte with `l & 0xFF`).
 
 Endianness is decided per field in `GenericLoader.readContainerEntry` and
 `InputStreamLoader.readField` by testing `f.getDeclaredAnnotation(LittleEndian.class)`;

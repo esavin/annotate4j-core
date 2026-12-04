@@ -162,6 +162,15 @@ The numeric read helpers (`readLong`, `readInt`, `readShort`, `readByte`) and th
 readers (`readByteArray`, `readShortArray`, `readIntArray`, `readLongArray`) are thin wrappers
 over `DataInput`; the loader keeps no byte counter of its own.
 
+Container and skip counts resolved from a counter field (`ContainerSize.fieldName()` /
+`SkipBytes.fieldName()`) treat a negative total in the range -1 to -255 as the sign-extended
+form of an unsigned byte counter and reinterpret it with `l & 0xFF` (so a byte counter holding
+the unsigned value 200, read as -56, yields 200). `getContainerSize` raises
+`FieldReadException("Negative container size ...")` for a negative total outside that range,
+and `readArray` rejects a size greater than `Integer.MAX_VALUE` — including the
+`Long.MAX_VALUE` fallback used when the field has no `@ContainerSize` — with a
+`FieldReadException` before any array is allocated.
+
 ### Class switching
 **File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
 **Purpose:** after the fields of a class annotated/implemented as `HasInheritor` are read, pick

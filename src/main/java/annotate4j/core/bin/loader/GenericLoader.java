@@ -108,6 +108,12 @@ public abstract class GenericLoader implements Loader {
             FieldReadException, IOException {
 
         long containerSize = getContainerSize(f);
+        if (containerSize > Integer.MAX_VALUE) {
+            throw new FieldReadException("Can not allocate array for field " + f.getName() + " in class "
+                    + instance.getClass().getName() + ": container size " + containerSize
+                    + (containerSize == Long.MAX_VALUE ? " (no @ContainerSize annotation specified)" : "")
+                    + " exceeds " + Integer.MAX_VALUE);
+        }
 
         Class elementType = f.getType().getComponentType();
         Object obj;
@@ -238,10 +244,15 @@ public abstract class GenericLoader implements Loader {
             Number n = (Number) o;
             long l = n.longValue() + corrector;
             if (l < 0 && l > -256) {
-                return (byte) l;
-            } else {
-                return n.longValue() + corrector;
+                // a negative counter in the byte range is an unsigned byte counter:
+                // reinterpret it (-56 -> 200); narrowing (byte) l would be a no-op
+                return l & 0xFF;
             }
+            if (l < 0) {
+                throw new FieldReadException("Negative container size " + l
+                        + " for field " + f.getName() + " in class " + instance.getClass().getName());
+            }
+            return l;
         }
         throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName());
     }
@@ -291,10 +302,10 @@ public abstract class GenericLoader implements Loader {
             Number n = (Number) o;
             int l = n.intValue();
             if (l < 0 && l > -256) {
-                return (byte) l;
-            } else {
-                return n.intValue();
+                // same unsigned-byte reinterpretation as in getContainerSize
+                return l & 0xFF;
             }
+            return n.intValue();
         }
         return 0;
     }
