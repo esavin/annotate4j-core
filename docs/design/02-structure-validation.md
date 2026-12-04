@@ -92,8 +92,13 @@ own index set.
 
 ### OrderedFieldValidator
 **File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
-**Purpose:** visitor over every `FieldOrder`-annotated field; also follows `List` generic
-arguments, array/field types and `HasInheritor.getInheritors()`.
+**Purpose:** visitor over every `FieldOrder`-annotated field; also follows nested field
+types and `HasInheritor.getInheritors()`. `List` is the only supported collection
+container: a field whose type is a `Collection` but not a `List` is rejected with
+`UnsupportedTypeException`, and the element type of a `List` field is resolved from the
+field's `ParameterizedType` by `getListElementType(Class clazz, Field field)` — a raw
+`List` or a nested generic such as `List<List<String>>` is rejected with
+`UnsupportedTypeException` instead of being parsed out of the generic type string.
 **API / Interface:**
 ```java
     private void internalValidate(Class clazz, Field field) throws ValidationException {

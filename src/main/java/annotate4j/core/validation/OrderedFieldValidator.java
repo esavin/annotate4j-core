@@ -10,6 +10,9 @@ import annotate4j.core.validation.exceptions.ValidationIllegalAccessException;
 import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -54,17 +57,12 @@ public class OrderedFieldValidator implements Validator {
                 internalValidate(clazz, field);
             }
             Class fieldType = field.getType();
-            if (fieldType.isAssignableFrom(List.class)) {
-                String genericType = field.getGenericType().toString();
-                if (genericType.indexOf("<") == -1 || genericType.indexOf(">") == -1) {
-                    throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
-                }
-                genericType = genericType.substring(genericType.indexOf("<") + 1, genericType.lastIndexOf(">"));
-                try {
-                    fieldType = Class.forName(genericType);
-                } catch (ClassNotFoundException cnfe) {
-                    throw new UnsupportedTypeException(clazz.getName(), field.getName(), genericType);
-                }
+            if (Collection.class.isAssignableFrom(fieldType) && !List.class.isAssignableFrom(fieldType)) {
+                // List is the only supported collection container type.
+                throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
+            }
+            if (List.class.isAssignableFrom(fieldType)) {
+                fieldType = getListElementType(clazz, field);
             }
             if (!processedTypes.contains(fieldType)) {
                 processedTypes.add(fieldType);
@@ -101,6 +99,20 @@ public class OrderedFieldValidator implements Validator {
                 }
             }
         }
+    }
+
+    private Class getListElementType(Class clazz, Field field) throws UnsupportedTypeException {
+        Type genericType = field.getGenericType();
+        if (!(genericType instanceof ParameterizedType)) {
+            // raw List without a generic parameter
+            throw new UnsupportedTypeException(clazz.getName(), field.getName(), field.getType().getName());
+        }
+        Type elementType = ((ParameterizedType) genericType).getActualTypeArguments()[0];
+        if (!(elementType instanceof Class)) {
+            // nested generics such as List<List<String>> are not supported
+            throw new UnsupportedTypeException(clazz.getName(), field.getName(), elementType.toString());
+        }
+        return (Class) elementType;
     }
 
     private void internalValidate(Class clazz, Field field) throws ValidationException {

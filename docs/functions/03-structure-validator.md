@@ -21,7 +21,11 @@ is reported as a `ValidationException` subtype from
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
-  `HasInheritor.getInheritors()`.
+  `HasInheritor.getInheritors()`. `List` is the only supported collection container: a field
+  whose type is a `Collection` but not a `List` (e.g. `Set`) fails with
+  `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
+  field's `ParameterizedType`, so a raw `List` or a nested generic such as
+  `List<List<String>>` is rejected with `UnsupportedTypeException` as well.
 - `SetterValidator` / `GetterValidator` — require a public `setXxx`/`getXxx` whose type matches
   the field (`SetterNotFoundException`, `GetterNotFoundException`).
 - `ContainerValidator` — checks `ContainerSize` metadata:
@@ -56,6 +60,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG test over annotated sample classes
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
+- src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - consumer of validated structures
