@@ -519,13 +519,16 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * <li>{@code in} — all loaders of one load tree read from the same stream and must see
      * one stream position;</li>
      * <li>{@code cs} — the same ClassSwitcher context applies to the whole tree;</li>
-     * <li>{@code injectedVariable} — injected values collected anywhere in the tree stay
-     * visible to every loader of the tree (the shared mutable map itself is issue 13);</li>
      * <li>{@code methodsByField} / {@code skipBytesForField} — the per-instance caches of
      * issue 08 are shared across the load tree: all clones belong to one single-threaded
      * load, and sharing lets nested structures and container elements reuse setter and
      * annotation lookups resolved by sibling loaders.</li>
      * </ul>
+     * {@code injectedVariable} is NOT shared (issue 13): the clone receives a copy
+     * ({@code new HashMap<>(injectedVariable)}), so the child loader sees every value its
+     * ancestors injected, but values the child adds while reading its own structure stay
+     * inside the child's subtree — they do not leak back to the parent or sideways into
+     * sibling subtrees, and parallel loads no longer race on one shared map.
      * {@code isNeedInjection} is copied explicitly. {@code parent} is reset to a plain
      * {@code Object} marker so the clone's field walk covers the whole hierarchy of the new
      * instance (the caller re-sets it via load(inheritor, superClass) when a class switch
@@ -537,6 +540,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         GenericLoader loader = (GenericLoader) super.clone();
         loader.parent = new Object();
         loader.isNeedInjection = this.isNeedInjection;
+        loader.injectedVariable = this.injectedVariable == null ? null : new HashMap<>(this.injectedVariable);
         return loader;
     }
 

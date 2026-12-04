@@ -42,9 +42,15 @@ injects the values through the JavaBean setters.
   several injection declarations; the loader resolves a single `@Inject` and expands
   `InjectContainer.value()` (`Inject[] value()`,
   `src/main/java/annotate4j/core/bin/annotation/InjectContainer.java`), so multiple values are
-  collected and injected for the same field.
-- Injection is best-effort on the receiving side: `InputStreamLoader.injectVariable` skips a
-  variable whose key has no matching setter on the target class instead of failing the load.
+  collected and injected for the same field. The injection map is scoped per loader subtree:
+  every clone created for a nested structure or a switched inheritor receives a copy of the
+  map, so values added deep in the tree stay visible to that subtree's descendants but do not
+  leak back to ancestors or sideways into sibling subtrees (issue 13).
+- Injection is best-effort on the receiving side: `InputStreamLoader.injectVariable` resolves
+  the setter by exact value type first, then by setter name with assignability (a
+  `setX(List)` accepts any `List` implementation), and a key with no matching setter on the
+  target class is skipped with a `WARNING` naming the field instead of failing the load
+  (issue 13).
 - Byte skipping before a field is read: a field annotated with `SkipBytes` makes the loader
   advance the stream by that many bytes before the value is read. The count comes from
   `SkipBytes.value()` (a non-zero literal), or, when `value()` is `0`, from the getter of the
@@ -184,8 +190,11 @@ a `List<Inject>` that is then walked; each entry is looked up in `injectedVariab
 `injectedVariable` under `inject.fieldName()` with `isNeedInjection = true`. A missing getter or a
 `null` value raises `FieldReadException`. On the receiving side
 `InputStreamLoader.injectVariable(Object injectable, Map<String, Object> injectedVariable)`
-catches `NoSuchMethodException` and skips that key — a target class is not required to implement
-a setter for every injected variable.
+resolves the setter for each key by exact value type first, then by scanning the one-argument
+setters of that name for an assignable parameter type (boxed for primitives), preferring the most
+specific match; a key with no matching setter — a target class is not required to implement a
+setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
+naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13).
 
 Only field-level annotations are read in this commit: `AnnotationHelper.getAnnotationOrNull`
 contains the method-level lookup commented out, so annotating setters/getters has no effect.

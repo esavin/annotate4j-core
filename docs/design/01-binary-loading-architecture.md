@@ -194,7 +194,11 @@ the concrete subclass and continue reading its own fields.
 `switchClass(T object, Map<String, Object> injectedVariable)` returns the object unchanged when
 the class does not directly implement `HasInheritor`; otherwise it asks `hi.getInheritor()`, and
 if `InheritorNotFoundException` is raised it consults the configured
-`List<ExternalClassProvider>` (`setExternalClassProviders`). `CastHelperImpl.cast(parent, inheritor)`
+`List<ExternalClassProvider>` (`setExternalClassProviders`). The injection map arrives as a
+method parameter and is used only within the call: `ClassSwitcherImpl` keeps no per-call state
+(the map field was removed, issue 13), so one switcher instance can be shared by the whole
+loader clone tree — and by concurrent loads — without races on the injected values.
+`CastHelperImpl.cast(parent, inheritor)`
 copies every field that carries `FieldOrder` from parent to inheritor through getter/setter
 pairs, throwing `ClassesNotInSameHierarchyException` if `parent.getClass().isInstance(inheritor)`
 is false. A field that can not be copied (no matching getter/setter pair, or an accessor that
@@ -203,9 +207,16 @@ being printed to stderr and silently skipped.
 
 ### Injection
 `InputStreamLoader.injectVariable(Object injectable, Map<String, Object> injectedVariable)` walks
-the map and calls the matching setter (an `ArrayList` value is matched against `List.class`).
+the map and calls the matching setter on the target: the setter is resolved by exact value type
+first, then by scanning the one-argument setters of that name for an assignable parameter type
+(primitive parameters are compared boxed), preferring the most specific match — so a
+`setX(List)` accepts an `ArrayList` or a `LinkedList` value (issue 13).
 `isNeedInjection` on `GenericLoader` makes every cloned loader re-inject the map into newly
-created nested instances, so a value read once at the top is available deep in the tree.
+created nested instances, so a value read once at the top is available deep in the tree. The map
+itself is scoped per loader subtree (issue 13): `GenericLoader.clone()` hands each clone a copy
+(`new HashMap<>(injectedVariable)`), so values a nested structure adds while loading stay visible
+to its own descendants but do not leak back to the parent loader or sideways into sibling
+subtrees, and concurrent loads no longer race on one shared map.
 
 `Inject` is declared `@Repeatable(InjectContainer.class)`, so a field can carry several
 injection declarations. `InputStreamLoader.load()` resolves them per field by collecting a
@@ -220,9 +231,11 @@ Every collected `Inject` is then resolved the same way: `load()` looks the value
 the value into the map under that same `fieldName()` key (setting `isNeedInjection = true`)
 before the field itself is read normally. Because the map is keyed by `fieldName()`, several
 declarations on one field simply populate several keys.
-On the receiving side `InputStreamLoader.injectVariable` treats injection as best-effort: a
-`NoSuchMethodException` (the target class has no setter for that key) is caught and the variable
-is skipped, while `IllegalAccessException` / `InvocationTargetException` still raise
+On the receiving side `InputStreamLoader.injectVariable` treats injection as best-effort: a key
+with no matching setter on the target class is skipped with a `WARNING` logged by
+`InputStreamLoader` naming the field (issue 13 — previously the `NoSuchMethodException` was
+swallowed silently, so a typo in `@Inject.fieldName` was undiscoverable), while
+`IllegalAccessException` / `InvocationTargetException` still raise
 `ResolveException`. `GenericLoader.readClassInstance` calls `InputStreamLoader.injectVariable(obj,
 injectedVariable)` on every newly created nested instance while `isNeedInjection` is set; a
 `ResolveException` raised there aborts the load — it is wrapped in
@@ -257,8 +270,10 @@ defaults.
   of the loader: a subclass with overridden read methods (e.g. `EntrySizeSupportLoader` in
   annotate4j-classfile) stays in charge of nested structures instead of being silently replaced
   by a plain `InputStreamLoader` (issue 11). The clone deliberately shares the `DataInput`, the
-  `ClassSwitcher`, the injection map and the two lookup caches with its creator — one stream
-  position, one switch context and one memoisation scope per load tree — while `parent` is
+  `ClassSwitcher` and the two lookup caches with its creator — one stream
+  position, one switch context and one memoisation scope per load tree — while
+  `injectedVariable` is copied (`new HashMap<>(injectedVariable)`, issue 13) so injections added
+  by a child stay local to its subtree, and `parent` is
   reset to a plain `Object` marker so the clone's field walk covers the whole hierarchy of the
   new instance (the caller re-sets it when a class switch must truncate the walk).
 - **Per-instance loader caches instead of static ones** — `methodsByField` and

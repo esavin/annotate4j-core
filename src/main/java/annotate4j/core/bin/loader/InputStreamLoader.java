@@ -12,7 +12,6 @@ import java.io.*;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Type;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -195,30 +194,99 @@ public class InputStreamLoader extends GenericLoader {
         return instance;
     }
 
+    /**
+     * Injects every entry of {@code injectedVariable} into {@code injectable} through its
+     * JavaBean setters. The setter for a key is resolved in two steps (issue 13): an exact
+     * parameter-type match against the runtime class of the value first, then a scan of all
+     * one-argument setters with that name whose parameter type the value is assignable to
+     * (boxed for primitives) — so a {@code setX(List)} accepts an {@code ArrayList} or a
+     * {@code LinkedList} value, and the most specific matching setter wins. A key with no
+     * matching setter is skipped with a {@code WARNING} naming the field: a target class is
+     * not required to accept every injected variable, but a typo in {@code @Inject.fieldName}
+     * must not stay silent.
+     */
     public static void injectVariable(Object injectable, Map<String, Object> injectedVariable) throws ResolveException {
         Set<String> keys = injectedVariable.keySet();
         for (String key : keys) {
             Object obj = injectedVariable.get(key);
-            Method m;
+            Method m = findInjectionSetter(injectable.getClass(), key, obj.getClass());
+            if (m == null) {
+                // the target class does not contain a setter for the variable that should be
+                // injected; it is the responsibility of the target class to implement it —
+                // the source of injection just declares that it is ready to provide the value,
+                // but a missing setter (e.g. a typo in @Inject.fieldName) must be diagnosable
+                log.warning("Can not inject variable '" + key + "' into "
+                        + injectable.getClass().getName() + ": no suitable setter found");
+                continue;
+            }
             try {
-                Type t = obj.getClass();
-                if (((Class) t).getName().equals("java.util.ArrayList")) {
-                    t = List.class;
-                }
-                m = ReflectionHelper.getSetter(injectable.getClass(), key, (Class) t);
-                if (m != null) {
-                    m.invoke(injectable, obj);
-                }
-
-            } catch (NoSuchMethodException e) {
-                // skip it: the target class does not contain setter method for variable that should be injected
-                // it is responsibility of the target class to implement it
-                // the source of injection just declare that it ready to provide the injected value
-                //throw new ResolveException("can not inject ..."); // TODO define exception
+                m.invoke(injectable, obj);
             } catch (IllegalAccessException | InvocationTargetException e) {
-                throw new ResolveException("can not invoke setter ...", e); // TODO define exception
+                throw new ResolveException("can not invoke setter " + m.getName() + " of class "
+                        + injectable.getClass().getName(), e);
             }
         }
+    }
+
+    /**
+     * Finds the setter of {@code clazz} named after {@code fieldName} that can accept a
+     * value of type {@code valueClass}: the exact type first, then the most specific
+     * one-argument setter whose parameter type the value is assignable to (primitive
+     * parameters are compared by their boxed types). Returns {@code null} when no setter
+     * matches.
+     */
+    private static Method findInjectionSetter(Class<?> clazz, String fieldName, Class<?> valueClass) {
+        String setterName = ReflectionHelper.getSetterName(fieldName);
+        try {
+            return clazz.getMethod(setterName, valueClass);
+        } catch (NoSuchMethodException e) {
+            // no exact match: scan the setters by name below
+        }
+        Method best = null;
+        for (Method method : clazz.getMethods()) {
+            if (!method.getName().equals(setterName) || method.getParameterCount() != 1) {
+                continue;
+            }
+            Class<?> parameterType = wrap(method.getParameterTypes()[0]);
+            if (!parameterType.isAssignableFrom(wrap(valueClass))) {
+                continue;
+            }
+            if (best == null || wrap(best.getParameterTypes()[0]).isAssignableFrom(parameterType)) {
+                best = method;
+            }
+        }
+        return best;
+    }
+
+    private static Class<?> wrap(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return type;
+        }
+        if (type == int.class) {
+            return Integer.class;
+        }
+        if (type == long.class) {
+            return Long.class;
+        }
+        if (type == short.class) {
+            return Short.class;
+        }
+        if (type == byte.class) {
+            return Byte.class;
+        }
+        if (type == char.class) {
+            return Character.class;
+        }
+        if (type == boolean.class) {
+            return Boolean.class;
+        }
+        if (type == float.class) {
+            return Float.class;
+        }
+        if (type == double.class) {
+            return Double.class;
+        }
+        return Void.class;
     }
 
 }

@@ -12,15 +12,16 @@ import java.util.*;
  * @author Eugene Savin
  */
 public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
-    private Map<String, Object> injectedVariable = null;
     private List<ExternalClassProvider> externalClassProviders = new ArrayList<ExternalClassProvider>();
 
+    /**
+     * Resolves the inheritor of {@code object}. The injection map arrives as a method
+     * parameter (it is already part of the {@link ClassSwitcher} contract) and is used
+     * only within this call: the switcher keeps no per-call state, so one switcher
+     * instance can be shared by the whole loader clone tree — and by concurrent loads —
+     * without races on the injected values (issue 13).
+     */
     public V switchClass(T object, Map<String, Object> injectedVariable) throws ResolveException {
-        this.injectedVariable = injectedVariable;
-        return switchClass(object);
-    }
-
-    protected V switchClass(T object) throws ResolveException {
         if (!ReflectionHelper.isDirectImplements(object.getClass(), HasInheritor.class)) {
             return (V) object;
         }
