@@ -54,7 +54,7 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   `@Target({ElementType.FIELD})`, `@Retention(RetentionPolicy.RUNTIME)`) is the container that
   lets one field carry several `@Inject` annotations.
 - `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — literal bytes
-  around a dumped string/container.
+  around a dumped string/container (dump-only metadata: the loader never reads them).
 
 Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Class, Field, Class)`, which
 only inspects the field itself (the setter lookup is commented out), so field-level placement is
@@ -274,7 +274,21 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
   by naming a counter getter (`fieldName()`) instead of hard-coding `value()`.
 - **Strings are byte-oriented, not charset-oriented** — a terminated `String` is decoded one
   byte per char (ISO-8859-1), and the fixed-length variant uses the same decoding; the
-  terminator byte itself is consumed from the stream but not stored.
+  terminator byte itself is consumed from the stream but not stored. The dumper applies the
+  same contract in the other direction (`String.getBytes(StandardCharsets.ISO_8859_1)`, never
+  the platform default charset and never `DataOutput.writeBytes`), so the byte layout of a
+  string does not depend on the OS or locale; characters above U+00FF have no ISO-8859-1
+  representation and are replaced on write.
+- **Loader ↔ dumper symmetry (issue 10)** — `load(dump(x))` must reproduce `x` for every
+  supported field type. The dumper therefore writes the terminator the loader expects
+  (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`
+  for container string elements, which `readContainerEntry` reads null-terminated), supports
+  `Map` (key/value written like list elements) and `long[]`, and mirrors `SkipBytes` by
+  writing the configured number of zero bytes before the field. Null list elements and map
+  entries with a null key or value can not be represented in the stream and are skipped
+  silently (documented on `OutputStreamBuilder`). Two divergences remain by design:
+  `FieldPrefix`/`FieldPostfix` are dump-only, and `@LittleEndian` on array fields is honored
+  by the dumper but ignored by the loader, which always reads arrays big-endian.
 
 ## Source Files
 

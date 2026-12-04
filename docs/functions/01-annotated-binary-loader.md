@@ -134,6 +134,16 @@ terminator branch wins. The terminated branches wrap `EOFException` in `FieldRea
 propagate the raw `IOException`. Both reach `readField`/`load`, so a truncated trailing string
 still gets the partial-instance handling of `readList`.
 
+Loader ↔ dumper contract (issue 10): all string bytes on both sides are ISO-8859-1
+(`new String(bytes, StandardCharsets.ISO_8859_1)` here, `String.getBytes` in the dumper), so
+the result never depends on the platform default charset; the dumper writes the terminator
+this loader expects (`StringTerminator.value()`, default `0`, none for `ContainerSize`
+strings) and mirrors `SkipBytes` with zero bytes, `Map` and `long[]`, so `load(dump(x))`
+reproduces `x` for all supported field types. Note that `FieldPrefix`/`FieldPostfix` are
+dump-only metadata: this loader never reads them, so prefixed fields do not round-trip.
+Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
+the format is byte-oriented, one byte per char.
+
 `GenericLoader.getContainerSize(Field f)` returns `Long.MAX_VALUE` when the field carries no
 `ContainerSize` annotation; otherwise it uses `value()` or the getter of the counter field
 named by `fieldName()`. A raw counter value in the range -1 to -255 is the sign-extended form

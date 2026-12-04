@@ -126,7 +126,7 @@ public class RoundTripTest {
     @Test
     public void testSkipBytesValueDumpBytes() throws Exception {
         Assert.assertEquals(dump(new SkipBytesValueStruct()),
-                new byte[]{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2},
+                new byte[]{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2},
                 "the dumper must write 3 zero bytes before the @SkipBytes(3) field");
     }
 

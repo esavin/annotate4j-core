@@ -16,11 +16,24 @@ structure read with the loader can be written back in the same layout.
 - Big-endian by default; a `short`/`Short`, `int`/`Integer` or `long`/`Long` field annotated with
   `LittleEndian` is written with its bytes reversed (`Short.reverseBytes`,
   `Integer.reverseBytes`, `Long.reverseBytes`) before `writeShort`/`writeInt`/`writeLong`.
-  The same applies element-wise to `short[]` and `int[]` fields annotated with `LittleEndian`.
-- `String` fields are written as bytes (`writeBytes`).
-- Arrays of `byte`, `int`, `short` and `String` are written element by element.
-- `List` elements are written recursively; `String` elements directly, other elements through
-  a cloned `OutputStreamBuilder`.
+  The same applies element-wise to `short[]`, `int[]` and `long[]` fields annotated with
+  `LittleEndian`.
+- `String` fields are written as ISO-8859-1 bytes (`String.getBytes(StandardCharsets.ISO_8859_1)`),
+  never with the platform default charset, followed by the terminator byte the loader expects:
+  the `StringTerminator.value()` when the field carries that annotation, the default `0`
+  otherwise; a `ContainerSize` string field is written as-is, without a terminator.
+- Arrays of `byte`, `int`, `short`, `long` and `String` are written element by element;
+  `String` array elements are null-terminated.
+- `List` elements are written recursively; `String` elements directly (as ISO-8859-1 bytes plus
+  the `0` terminator, because the loader reads string entries as null-terminated), other
+  elements through a cloned `OutputStreamBuilder`. Null list elements can not be represented
+  in the stream and are skipped silently (documented behavior).
+- `Map` fields are written by iterating `entrySet()` and writing each key and each value
+  through the same mechanism as list elements; an entry with a null key or value is skipped
+  entirely so the remaining pairs stay in sync.
+- A field annotated with `SkipBytes` is preceded by the configured number of zero bytes (the
+  literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
+  mirroring the loader's skip.
 - Nested annotated objects are written recursively through `writeClassInstance`.
 - `FieldPrefix` is emitted before a string/container value and `FieldPostfix` after it
   (`FieldPrefix.value()`, `FieldPostfix.value()`); their `skipIfFieldNull()` flag controls
@@ -56,15 +69,49 @@ OutputStreamBuilder builder = new OutputStreamBuilder(outputStream);
 builder.dump(obj);
 ```
 
-`writeField(Field f)` tries, in order: `writeNumber(f)`, `writeContainer(f)`, `writeString(f)`,
+`writeField(Field f)` first emits the `SkipBytes` zero padding (`writeSkipBytes(Field f)`),
+then tries, in order: `writeNumber(f)`, `writeContainer(f)`, `writeString(f)`,
 `writeClassInstance(f)`; if all fail it throws `FieldWriteException`.
+
+String encoding (issue 10): every string — field values, prefix/postfix literals and
+list/array/map elements — is written as ISO-8859-1 bytes (`String.getBytes`), which is
+byte-for-byte symmetric with the loader's `new String(bytes, StandardCharsets.ISO_8859_1)`
+decoding and independent of the platform default charset. `DataOutput.writeBytes` is no
+longer used anywhere. `writeStringValue(Field f, String s)` appends the terminator the
+loader expects: `StringTerminator.value()` when present, nothing for a `ContainerSize`
+string (the caller must make the byte length match the fixed size — the dumper does not
+pad or truncate), and the default `0` otherwise. Container string elements
+(`writeContainerElement`) always get the `0` terminator because
+`GenericLoader.readContainerEntry` reads them null-terminated. Because characters above
+U+00FF have no ISO-8859-1 representation, such characters are replaced on write; the
+format is byte-oriented, one byte per char.
+
+`writeContainer(Field f)` recognises `List`, `Map` and arrays. `writeMap(Field f)` iterates
+`entrySet()` and writes key and value through `writeContainerElement`, the same helper
+`writeList(Field f)` uses for elements; a null list element is skipped silently, and a map
+entry with a null key or value is skipped as a whole (the loader has no null concept for
+container entries, so a skipped null can not desynchronize the pairs). `writeArray` covers
+`byte[]`, `int[]`, `short[]`, `long[]` (`writeLongArray`) and `String[]`.
+
+`SkipBytes` is honored on dump: `writeSkipBytes(Field f)` resolves the annotation exactly
+like the loader (non-zero `value()` wins, otherwise the getter named by `fieldName()`,
+with the same unsigned-byte reinterpretation of a negative counter) and writes that many
+zero bytes before the field value, so a padded field round-trips.
+
+Round-trip symmetry and remaining asymmetries: with the encoding, terminator, `Map`,
+`long[]` and `SkipBytes` support above, `load(dump(x))` reproduces `x` for all supported
+field types (see `src/test/java/annotate4j/core/tests/roundtrip/`). Two divergences remain
+by design: `FieldPrefix`/`FieldPostfix` bytes are written but ignored by the loader, so
+prefixed/postfixed fields do not round-trip; and `@LittleEndian` on array fields is honored
+by the dumper element-wise but ignored by the loader, which always reads arrays big-endian.
 
 Byte order: `isBigEndian(Field)` returns `false` when
 `f.getDeclaredAnnotation(LittleEndian.class) != null`. `writeNumber(Field f)` passes the flag to
 `writeInt(Field f, boolean bigEndian)`, `writeShort(Field f, boolean bigEndian)` and
 `writeLong(Field f, boolean bigEndian)`, and `writeArray(Field f, Class type)` passes it to
-`writeShortArray(Field f, boolean bigEndian)` / `writeIntArray(Field f, boolean bigEndian)`,
-where every element is reversed with `Short.reverseBytes`/`Integer.reverseBytes`. The flag does
+`writeShortArray(Field f, boolean bigEndian)` / `writeIntArray(Field f, boolean bigEndian)` /
+`writeLongArray(Field f, boolean bigEndian)`,
+where every element is reversed with `Short.reverseBytes`/`Integer.reverseBytes`/`Long.reverseBytes`. The flag does
 not apply to `writeByte(Field f)` (single byte, no order) or `writeByteArray(Field f)`. The
 getter-less `writeNumber()`/`writeInt()`/`writeShort()`/`writeLong()` path
 used when `dump` receives a bare `Number` is likewise always big-endian. Values are read through

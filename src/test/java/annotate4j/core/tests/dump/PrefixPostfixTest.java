@@ -63,8 +63,8 @@ public class PrefixPostfixTest {
     public void testNonNullStringWritesPrefixValuePostfix() throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         new OutputStreamBuilder(bos).dump(new NonNullStringStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'[', 'a', 'b', ']'},
-                "non-null string must be wrapped into prefix and postfix");
+        Assert.assertEquals(bos.toByteArray(), new byte[]{'[', 'a', 'b', 0, ']'},
+                "non-null string must be written null-terminated (issue 10) and wrapped into prefix and postfix");
     }
 
     @Test
@@ -80,8 +80,9 @@ public class PrefixPostfixTest {
     public void testNullStringArrayElementSkippedByDefault() throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         new OutputStreamBuilder(bos).dump(new NullArrayElementStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'[', 'a', ']'},
-                "null string array element with default skipIfFieldNull must be skipped entirely");
+        Assert.assertEquals(bos.toByteArray(), new byte[]{'[', 'a', 0, ']'},
+                "null string array element with default skipIfFieldNull must be skipped entirely; " +
+                        "the non-null element is null-terminated (issue 10)");
     }
 
     public static class NullStringStruct {

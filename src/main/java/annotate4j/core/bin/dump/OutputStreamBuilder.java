@@ -3,7 +3,10 @@ package annotate4j.core.bin.dump;
 import annotate4j.core.DumpBuilder;
 import annotate4j.core.annotation.FieldPostfix;
 import annotate4j.core.annotation.FieldPrefix;
+import annotate4j.core.bin.annotation.ContainerSize;
 import annotate4j.core.bin.annotation.LittleEndian;
+import annotate4j.core.bin.annotation.SkipBytes;
+import annotate4j.core.bin.annotation.StringTerminator;
 import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.FieldsBuilder;
@@ -16,10 +19,40 @@ import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 /**
+ * Writes an annotated object graph to a {@code DataOutput}, mirroring the loader field by
+ * field so that {@code load(dump(x))} reproduces {@code x} (issue 10).
+ *
+ * <p>String encoding contract: every string is written as ISO-8859-1 bytes (one byte per
+ * char), symmetric with the loader's decoding and independent of the platform default
+ * charset. A {@code String} field is followed by the terminator byte the loader expects:
+ * the {@link StringTerminator} value when the field carries that annotation, the default
+ * {@code 0} otherwise. A {@link ContainerSize} string field is written as-is with no
+ * terminator; the dumper does not pad or truncate it, so its byte length must match the
+ * container size for the stream to stay in sync. String elements of lists, arrays and maps
+ * are always written with the {@code 0} terminator because the loader reads them as
+ * null-terminated.
+ *
+ * <p>Null handling: null list elements are skipped silently (they can not be represented
+ * in the stream); a map entry with a null key or value is skipped entirely, so the
+ * remaining key/value pairs stay in sync. A null field value writes no value bytes; its
+ * prefix/postfix are still written unless {@code skipIfFieldNull()} says otherwise.
+ *
+ * <p>A field annotated with {@link SkipBytes} is preceded by the configured number of zero
+ * bytes (the literal {@code value()}, or the counter field's value), mirroring the loader's
+ * skip.
+ *
+ * <p>Known remaining asymmetries (documented, not bugs): {@code FieldPrefix} /
+ * {@code FieldPostfix} bytes are written here but ignored by the loader, so prefixed fields
+ * do not round-trip; {@code @LittleEndian} on {@code int[]}/{@code short[]}/{@code long[]}
+ * fields is honored here element-wise but ignored by the loader, which always reads arrays
+ * big-endian.
+ *
  * @author Eugene Savin
  */
 public class OutputStreamBuilder implements DumpBuilder, Cloneable {
@@ -92,6 +125,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeField(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        writeSkipBytes(f);
         boolean b;
 
         b = writeNumber(f);
@@ -211,7 +245,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             String s = (String) m.invoke(instance);
             writePrefix(f, s == null);
             if (s != null) {
-                out.writeBytes(s);
+                writeStringValue(f, s);
             }
             writePostfix(f, s == null);
             return true;
@@ -219,17 +253,86 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         return false;
     }
 
+    /**
+     * Writes the ISO-8859-1 bytes of {@code s} followed by the terminator byte the loader
+     * expects: the {@link StringTerminator} value when the field carries that annotation,
+     * no terminator for a {@link ContainerSize} field (fixed size, written as-is), and the
+     * default null terminator otherwise.
+     */
+    private void writeStringValue(Field f, String s) throws IOException {
+        out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+        StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
+        if (t != null) {
+            out.writeByte(t.value());
+        } else if (AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class) == null) {
+            out.writeByte(0);
+        }
+    }
+
+    /**
+     * Writes the configured number of zero bytes before the field value, mirroring the
+     * loader's {@code SkipBytes} handling: the literal {@code value()} wins, otherwise the
+     * count is read from the getter of the field named by {@code fieldName()}.
+     */
+    private void writeSkipBytes(Field f) throws IOException, FieldWriteException {
+        int skipBytes = getSkipBytes(f);
+        for (int i = 0; i < skipBytes; i++) {
+            out.writeByte(0);
+        }
+    }
+
+    private int getSkipBytes(Field f) throws FieldWriteException {
+        SkipBytes sb = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, SkipBytes.class);
+        if (sb == null) {
+            return 0;
+        }
+        if (sb.value() != 0) {
+            return sb.value();
+        }
+
+        String counterFieldName = sb.fieldName();
+        if (counterFieldName == null || counterFieldName.length() == 0) {
+            return 0;
+        }
+
+        Method getter;
+        try {
+            getter = ReflectionHelper.getGetter(instance.getClass(), counterFieldName);
+        } catch (NoSuchMethodException e) {
+            return 0;
+        }
+
+        Object o;
+        try {
+            o = getter.invoke(instance);
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw new FieldWriteException("Can not invoke getter for field " + f.getName() + ", method "
+                    + getter.getName(), e);
+        }
+
+        if (o instanceof Number) {
+            Number n = (Number) o;
+            int l = n.intValue();
+            if (l < 0 && l > -256) {
+                // same unsigned-byte reinterpretation as in GenericLoader.getSkipBytes
+                return l & 0xFF;
+            }
+            return l;
+        }
+        return 0;
+    }
+
     private void writePrefix(Field f, boolean fieldIsNull) throws IOException {
         FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPrefix.class);
         if (prefix != null && !(fieldIsNull && prefix.skipIfFieldNull())) {
-            out.writeBytes(prefix.value());
+            out.write(prefix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
     }
 
     private void writePostfix(Field f, boolean fieldIsNull) throws IOException {
         FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPostfix.class);
         if (postfix != null && !(fieldIsNull && postfix.skipIfFieldNull())) {
-            out.writeBytes(postfix.value());
+            out.write(postfix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
     }
 
@@ -238,6 +341,8 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         Class fieldType = f.getType();
         if (fieldType.equals(List.class)) {
             return writeList(f);
+        } else if (fieldType.equals(Map.class)) {
+            return writeMap(f);
         } else if (fieldType.isArray()) {
             return writeArray(f, fieldType.getComponentType());
         }
@@ -251,27 +356,58 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (l == null) return true;
         Iterator iter = l.iterator();
         while (iter.hasNext()) {
-            Object obj = iter.next();
-            if (obj == null) {
+            writeContainerElement(f, iter.next());
+        }
+        return true;
+    }
+
+    private boolean writeMap(Field f) throws NoSuchMethodException,
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Map map = (Map) m.invoke(instance);
+        if (map == null) return true;
+        Iterator iter = map.entrySet().iterator();
+        while (iter.hasNext()) {
+            Map.Entry entry = (Map.Entry) iter.next();
+            Object key = entry.getKey();
+            Object value = entry.getValue();
+            if (key == null || value == null) {
+                // null keys/values can not be represented in the stream (the loader has no
+                // null concept for map entries); the whole entry is skipped so that the
+                // remaining key/value pairs stay in sync
                 continue;
             }
-            if (obj instanceof String) {
-                writePrefix(f, false);
-                out.writeBytes((String) obj);
-                writePostfix(f, false);
-                continue;
-            }
+            writeContainerElement(f, key);
+            writeContainerElement(f, value);
+        }
+        return true;
+    }
+
+    /**
+     * Writes one container element (a list element or a map key/value) the way the loader
+     * reads it back: a {@code String} element as ISO-8859-1 bytes plus the null terminator
+     * ({@code readContainerEntry} always reads string entries null-terminated), any other
+     * element through a cloned builder. Null elements are skipped silently - they can not
+     * be represented in the stream (documented issue-10 behavior).
+     */
+    private void writeContainerElement(Field f, Object obj) throws IOException, FieldWriteException {
+        if (obj == null) {
+            return;
+        }
+        writePrefix(f, false);
+        if (obj instanceof String) {
+            out.write(((String) obj).getBytes(StandardCharsets.ISO_8859_1));
+            out.writeByte(0);
+        } else {
             DumpBuilder builder;
             try {
                 builder = (DumpBuilder) clone();
             } catch (CloneNotSupportedException e) {
                 throw new FieldWriteException("Can not call clone() method");
             }
-            writePrefix(f, false);
             builder.dump(obj);
-            writePostfix(f, false);
         }
-        return true;
+        writePostfix(f, false);
     }
 
     private boolean writeArray(Field f, Class type) throws NoSuchMethodException,
@@ -287,6 +423,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (type.equals(short.class)) {
             return writeShortArray(f, isBigEndian(f));
         }
+        if (type.equals(long.class)) {
+            return writeLongArray(f, isBigEndian(f));
+        }
         if (type.equals(String.class)) {
             return writeStringArray(f);
         }
@@ -300,7 +439,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             String s = array[i];
             writePrefix(f, s == null);
             if (s != null) {
-                out.writeBytes(s);
+                // string array elements are read back as null-terminated strings
+                out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+                out.writeByte(0);
             }
             writePostfix(f, s == null);
         }
@@ -345,6 +486,21 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 b = Integer.reverseBytes(b);
             }
             out.writeInt(b);
+        }
+        return true;
+    }
+
+    private boolean writeLongArray(Field f, boolean bigEndian) throws NoSuchMethodException,
+            IllegalAccessException, InvocationTargetException, IOException {
+
+        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        long[] array = (long[]) m.invoke(instance);
+        for (int i = 0; i < array.length; i++) {
+            long b = array[i];
+            if (!bigEndian) {
+                b = Long.reverseBytes(b);
+            }
+            out.writeLong(b);
         }
         return true;
     }
