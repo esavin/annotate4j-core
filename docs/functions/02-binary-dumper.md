@@ -22,7 +22,8 @@ structure read with the loader can be written back in the same layout.
   a cloned `OutputStreamBuilder`.
 - Nested annotated objects are written recursively through `writeClassInstance`.
 - `FieldPrefix` is emitted before a string/container value and `FieldPostfix` after it
-  (`FieldPrefix.value()`, `FieldPostfix.value()`).
+  (`FieldPrefix.value()`, `FieldPostfix.value()`); their `skipIfFieldNull()` flag controls
+  whether the prefix/postfix is written when the field value is `null`.
 - A bare `Number` passed to `dump` is handled by `writeNumber()`, writing `Long`, `Integer`,
   `Short` or `Byte` directly.
 
@@ -76,9 +77,13 @@ getter lookup and every `InvocationTargetException` thrown by a getter is rethro
 `FieldWriteException` with the original exception as its cause, so a failed dump always aborts
 with an exception instead of producing a silently truncated stream.
 
-`FieldPrefix.skipIfFieldNull()` and `FieldPostfix.skipIfFieldNull()` are declared on the
-annotations, but `writePrefix`/`writePostfix` only emit `value()` — the skip flag is not
-consulted at this commit.
+`FieldPrefix.skipIfFieldNull()` and `FieldPostfix.skipIfFieldNull()` (default `true`) are
+honored by `writePrefix(Field, boolean)`/`writePostfix(Field, boolean)`: when the field value
+is `null` and the flag is `true`, neither the prefix/postfix nor the value is written; when
+the flag is `false`, the prefix/postfix is still emitted for a `null` value (without any value
+bytes). The flags of prefix and postfix are consulted independently. This applies to `String`
+fields, `String[]` elements and nested objects; `List` elements are unaffected because null
+list elements are skipped before any prefix is written.
 
 ---
 *Last updated: 2026-12-04*

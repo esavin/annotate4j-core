@@ -208,25 +208,27 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (fieldType.equals(String.class)) {
             Method m = ReflectionHelper.getGetter(instance.getClass(), f);
             String s = (String) m.invoke(instance);
-            writePrefix(f);
-            out.writeBytes(s);
-            writePostfix(f);
+            writePrefix(f, s == null);
+            if (s != null) {
+                out.writeBytes(s);
+            }
+            writePostfix(f, s == null);
             return true;
         }
         return false;
     }
 
-    private void writePrefix(Field f) throws IOException {
+    private void writePrefix(Field f, boolean fieldIsNull) throws IOException {
         FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPrefix.class);
-        if (prefix != null) {
+        if (prefix != null && !(fieldIsNull && prefix.skipIfFieldNull())) {
             out.writeBytes(prefix.value());
         }
     }
 
-    private void writePostfix(Field f) throws IOException {
-        FieldPostfix prefix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPostfix.class);
-        if (prefix != null) {
-            out.writeBytes(prefix.value());
+    private void writePostfix(Field f, boolean fieldIsNull) throws IOException {
+        FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPostfix.class);
+        if (postfix != null && !(fieldIsNull && postfix.skipIfFieldNull())) {
+            out.writeBytes(postfix.value());
         }
     }
 
@@ -253,9 +255,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 continue;
             }
             if (obj instanceof String) {
-                writePrefix(f);
+                writePrefix(f, false);
                 out.writeBytes((String) obj);
-                writePostfix(f);
+                writePostfix(f, false);
                 continue;
             }
             DumpBuilder builder;
@@ -264,9 +266,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             } catch (CloneNotSupportedException e) {
                 throw new FieldWriteException("Can not call clone() method");
             }
-            writePrefix(f);
+            writePrefix(f, false);
             builder.dump(obj);
-            writePostfix(f);
+            writePostfix(f, false);
         }
         return true;
     }
@@ -295,9 +297,11 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         String[] array = (String[]) m.invoke(instance);
         for (int i = 0; i < array.length; i++) {
             String s = array[i];
-            writePrefix(f);
-            out.writeBytes(s);
-            writePostfix(f);
+            writePrefix(f, s == null);
+            if (s != null) {
+                out.writeBytes(s);
+            }
+            writePostfix(f, s == null);
         }
         return true;
     }
@@ -349,9 +353,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         } catch (CloneNotSupportedException e) {
             throw new FieldWriteException("Can not call clone() method");
         }
-        writePrefix(f);
+        writePrefix(f, obj == null);
         builder.dump(obj);
-        writePostfix(f);
+        writePostfix(f, obj == null);
         return true;
     }
 
