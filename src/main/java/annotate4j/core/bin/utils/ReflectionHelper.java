@@ -7,6 +7,7 @@ import annotate4j.core.bin.exceptions.OrderNotSpecifiedException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Locale;
 
 /**
  * @author Eugene Savin
@@ -25,10 +26,10 @@ public class ReflectionHelper {
     }
 
     public static String firstCharToUpper(String s) {
-        if (s == null || s.length() < 1) {
-            return new String();
+        if (s == null || s.isEmpty()) {
+            return "";
         }
-        return s.substring(0, 1).toUpperCase() + s.substring(1);
+        return s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1);
     }
 
     public static Method getGetter(Class<?> c, String fieldName) throws NoSuchMethodException {
