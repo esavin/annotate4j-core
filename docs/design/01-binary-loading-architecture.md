@@ -99,18 +99,24 @@ and implements `load()`: iterate `FieldsBuilder.buildFields(instance, parent)` �
 `Inject` / `InjectContainer` → `readField(f)` → then ask the `ClassSwitcher` whether the instance must be replaced
 by an inheritor.
 
-Setter lookups are memoised in one static map declared on `GenericLoader`:
+Setter lookups are memoised in a per-instance map declared on `GenericLoader`:
 ```java
-protected static final Map<Field,Method> methodsByField = new HashMap<>();
+protected final Map<Field, Method> methodsByField = new HashMap<>();
 ```
 `InputStreamLoader.readField` and `GenericLoader.readString` consult that map first and call
 `ReflectionHelper.getSetter` only on a miss, so loading many records of the same structure re-uses
-the resolved `Method` per `Field` instead of reflecting again.
+the resolved `Method` per `Field` instead of reflecting again. The map is deliberately not static
+(issue 08): the resolved setter depends on the runtime class of the instance
+(`instance.getClass()`), while the key is only the `Field`, so a JVM-wide cache could return a
+setter resolved for a sibling subclass; per-instance caches also keep concurrent loads free of
+shared mutable state and let the cached keys (and their classes) be garbage-collected with the
+loader. Each self-clone created for a nested structure starts with empty caches — the repeated
+lookup is cheap next to the I/O.
 
 Annotation metadata is memoised the same way for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
-keeps the resolved holder in a second static map declared next to it:
+keeps the resolved holder in a second per-instance map declared next to it:
 ```java
-protected static final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
+protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 ```
 The map holds the resolved `SkipBytes` annotation itself; a field without the annotation is
 cached as a `null` value and `getSkipBytes` guards the lookup with
@@ -235,6 +241,13 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
 - **Self-cloning instead of recursive construction** — `GenericLoader.clone()` creates a new
   `InputStreamLoader` over the same `DataInput` and the injection map, so nesting stays cheap
   and shares one stream position.
+- **Per-instance loader caches instead of static ones** — `methodsByField` and
+  `skipBytesForField` live exactly as long as one loader (one load tree). A static cache was a
+  thread-safety hazard (unsynchronised `HashMap` mutated from `load()`), pinned every loaded
+  `Field` — and through it the class and its classloader — forever, and could cross-contaminate
+  sibling subclasses because the key is the `Field` while the cached setter is resolved against
+  the instance's runtime class. The repeated setter lookup after a clone is cheap next to the
+  I/O of the load itself.
 - **Optional delegation** — `StructureDescriptor.getLoader` / `getDumpBuilder` return `null` to
   select the standard implementation, keeping format-specific loaders out of the core.
 - **Annotation-driven dispatch** — `readField` tries numeric read, then container (`List`, array,

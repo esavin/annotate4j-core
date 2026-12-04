@@ -93,9 +93,13 @@ Object structure = loader.load();
 `InputStreamLoader.readField(Field f)` dispatches in this order: `readNumber(...)` (`null` means
 the type is not numeric and falls through silently), `readContainer(f)` (array, `List`, `Map` or
 `String`), then `readClassInstance(f)`. The `Method` resolved for the field is cached in the
-static `GenericLoader.methodsByField` map and
+per-instance `GenericLoader.methodsByField` map and
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` is only called on a
-cache miss. A missing setter is tolerated at that point (the `NoSuchMethodException` is swallowed
+cache miss. The cache is an instance field (issue 08): the resolved setter depends on the runtime
+class of the instance, so a JVM-wide static cache could hand a subclass a setter resolved for a
+sibling subclass; per-instance caches also keep concurrent loads independent and let the cached
+`Field` keys be garbage-collected together with the loader. Each self-clone created for a nested
+structure starts with empty caches — the repeated lookup is cheap next to the I/O. A missing setter is tolerated at that point (the `NoSuchMethodException` is swallowed
 in `readField`), so a field whose type is not settable now fails later with
 `FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`
 instead of at lookup time; a public JavaBean setter is still mandatory for the value to be stored.
@@ -144,7 +148,7 @@ instead of `NegativeArraySizeException`. A failure to invoke the counter getter 
 
 Skipping is resolved per field by `GenericLoader.getSkipBytes(Field f)`, called at the start of
 `InputStreamLoader.readField` and applied with `in.skipBytes(skipBytes)` only when the result is
-greater than zero. The annotation itself is cached in the static
+greater than zero. The annotation itself is cached in the per-instance
 `GenericLoader.skipBytesForField` map (`Map<Field, SkipBytes>`); a field without the annotation is
 cached as a `null` value and a `containsKey` test distinguishes "not looked up yet" from "no
 annotation", so the lookup costs one reflection call per field and yields `0`. A non-zero

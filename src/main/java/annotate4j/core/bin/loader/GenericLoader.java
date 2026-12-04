@@ -33,8 +33,8 @@ public abstract class GenericLoader implements Loader {
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
-    protected static final Map<Field, Method> methodsByField = new HashMap<>();
-    protected static final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
+    protected final Map<Field, Method> methodsByField = new HashMap<>();
+    protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 
     boolean readClassInstance(Field f) throws FieldReadException {
         Object o = readClassInstance(f.getType());
