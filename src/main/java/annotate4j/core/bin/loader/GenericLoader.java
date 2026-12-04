@@ -242,12 +242,14 @@ public abstract class GenericLoader implements Loader {
         }
         if (o instanceof Number) {
             Number n = (Number) o;
-            long l = n.longValue() + corrector;
-            if (l < 0 && l > -256) {
+            long raw = n.longValue();
+            if (raw < 0 && raw > -256) {
                 // a negative counter in the byte range is an unsigned byte counter:
-                // reinterpret it (-56 -> 200); narrowing (byte) l would be a no-op
-                return l & 0xFF;
+                // reinterpret it (-56 -> 200) before applying the corrector;
+                // narrowing (byte) l would be a no-op
+                raw &= 0xFF;
             }
+            long l = raw + corrector;
             if (l < 0) {
                 throw new FieldReadException("Negative container size " + l
                         + " for field " + f.getName() + " in class " + instance.getClass().getName());

@@ -136,9 +136,9 @@ still gets the partial-instance handling of `readList`.
 
 `GenericLoader.getContainerSize(Field f)` returns `Long.MAX_VALUE` when the field carries no
 `ContainerSize` annotation; otherwise it uses `value()` or the getter of the counter field
-named by `fieldName()`, adding `corrector()`. A negative total in the range -1 to -255 is the
-sign-extended form of an unsigned byte counter and is reinterpreted with `l & 0xFF` (so -56
-becomes 200); a negative total outside that range raises
+named by `fieldName()`. A raw counter value in the range -1 to -255 is the sign-extended form
+of an unsigned byte counter and is first reinterpreted with `raw & 0xFF` (so -56 becomes 200);
+`corrector()` is added after this reinterpretation, and a negative total raises
 `FieldReadException("Negative container size ...")`. `readArray` additionally rejects a size
 greater than `Integer.MAX_VALUE` (including the `Long.MAX_VALUE` no-annotation fallback) with a
 `FieldReadException` before allocating, so an unsized array fails with a meaningful error
