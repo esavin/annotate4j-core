@@ -131,8 +131,10 @@ if (skipBytes > 0) {
 selected with two `AnnotationHelper.getAnnotationOrNull` lookups:
 ```java
 StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
-ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
 ```
+The local is deliberately not named `cs`: that name would shadow the `ClassSwitcher cs` field
+`GenericLoader` itself declares — the collision that caused the original `readString` bug.
 With `StringTerminator` present the value is read until `t.value()` is seen by
 `readNullTerminatedString(byte terminator)` — a loop on `in.readUnsignedByte()` that decodes the
 bytes as ISO-8859-1. Otherwise `ContainerSize` selects a fixed-size read:

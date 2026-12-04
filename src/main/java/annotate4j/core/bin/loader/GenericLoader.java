@@ -78,12 +78,13 @@ public abstract class GenericLoader implements Loader {
     private boolean readString(Field f) throws
             FieldReadException, IOException {
         StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
-        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+        // named containerSize, not cs: a local 'cs' would shadow the ClassSwitcher cs field
+        ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
 
         String result;
         if (t != null) {
             result = readNullTerminatedString(t.value());
-        } else if (cs != null) {
+        } else if (containerSize != null) {
             result = new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1);
         } else {
             result = readNullTerminatedString((byte) 0); // default: null-terminated string
