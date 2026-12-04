@@ -26,12 +26,11 @@ injects the values through the JavaBean setters.
 - Containers that already hold data are appended to: if the field's getter returns a `List` /
   `Map`, the loader fills that same instance and no setter is called; a setter is only required
   when the loader has to create the container itself.
-- `String` fields: the terminator byte named by the field-level `StringTerminator` annotation
-  (`StringTerminator.value()`, default `0`) ends the value; every byte before it is appended as a
-  `char`. Without `StringTerminator` the length is taken from `ContainerSize` and the bytes are
-  decoded with `new String(byte[])` (platform default charset). A zero/absent container size
-  makes the field unreadable, so the loader falls through and fails with
-  `FieldReadException("Can not read java.lang.String")`.
+- `String` fields: three encodings, chosen by annotations. With `StringTerminator` the
+  terminator byte (`StringTerminator.value()`, default `0`) ends the value. Otherwise, with
+  `ContainerSize` the length is taken from the annotation. With neither annotation the field is
+  read as a null-terminated string (terminator `0`). Bytes are decoded one byte per char
+  (ISO-8859-1); when both annotations are present `StringTerminator` wins.
 - Nested structure classes are instantiated recursively; the loader clones itself over the
   same `DataInput`, so the stream position is shared.
 - Variable injection: a field annotated with `Inject` (`String fieldName()`) pulls the value
@@ -114,20 +113,22 @@ looked up with `List.class`, not `Map.class`). The pairs are read with
 `Field`, so no `LittleEndian` annotation applies to map entries and they are always big-endian.
 `readList` follows the same "fill the existing list, set only when newly created" pattern. Inside
 a container, `readContainerEntry` handles numeric scalars, `String.class` (delegating to the
-private `readNullTerminatedString()`, which reads bytes until a `0` byte and appends `(char) b`),
-and otherwise nested annotated classes.
+private `readNullTerminatedString(byte terminator)` with terminator `0`, which reads bytes until
+the terminator and decodes them as ISO-8859-1), and otherwise nested annotated classes.
 
-String reading lives in `GenericLoader.readString(Field f)`: it looks the annotation up with
-`AnnotationHelper.getAnnotation(instance.getClass(), f, StringTerminator.class)` (catching
-`AnnotationNotSpecifiedException`), then loops on `readByte()` until the terminator byte is seen. Without a `StringTerminator` it calls
-`getContainerSize(f)` and `readByteArray(containerSize)`. The guard around the terminated read is
-`if (t != null || (t == null && cs == null))` — but the `ContainerSize` lookup result is assigned
-to a `cs` declared inside the `catch` block and is not in scope there, so the `cs` consulted is
-the `ClassSwitcher cs` field that `GenericLoader` itself declares; that branch is therefore taken
-only when `StringTerminator` is present, and a string without `StringTerminator` always uses the `ContainerSize` path. `readString` returns `false` when it
-read nothing, which makes `readField` fall through to `readClassInstance`. An `EOFException`
-raised inside `readString` propagates as `IOException` and is wrapped by `readField`, so a
-truncated trailing string still gets the partial-instance handling of `readList`.
+String reading lives in `GenericLoader.readString(Field f)`: both annotations are resolved with
+`AnnotationHelper.getAnnotationOrNull` (`StringTerminator.class` and `ContainerSize.class`), then
+one of three branches runs. With `StringTerminator` present the value is read by
+`readNullTerminatedString(t.value())`, which loops on `in.readUnsignedByte()` until the
+terminator byte and decodes the collected bytes as ISO-8859-1. Otherwise `ContainerSize` selects
+a fixed-size read: `new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`.
+With neither annotation the field defaults to a null-terminated string
+(`readNullTerminatedString((byte) 0)`); `getContainerSize` is not called in this branch, so its
+`Long.MAX_VALUE` fallback is unreachable from `readString`. When both annotations are present the
+terminator branch wins. The terminated branches wrap `EOFException` in `FieldReadException`
+(whose `getCause()` stays the `EOFException`); the fixed-size branch lets `readByteArray`
+propagate the raw `IOException`. Both reach `readField`/`load`, so a truncated trailing string
+still gets the partial-instance handling of `readList`.
 
 `GenericLoader.getContainerSize(Field f)` returns `Long.MAX_VALUE` when the field carries no
 `ContainerSize` annotation; otherwise it uses `value()` or the getter of the counter field

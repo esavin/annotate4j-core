@@ -11,9 +11,11 @@ import annotate4j.core.bin.utils.ClassSwitcher;
 import annotate4j.core.bin.utils.ClassSwitcherImpl;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInput;
 import java.io.EOFException;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.lang.reflect.*;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,19 +62,14 @@ public abstract class GenericLoader implements Loader {
         return false;
     }
 
-    private String readNullTerminatedString() throws FieldReadException {
+    private String readNullTerminatedString(byte terminator) throws FieldReadException {
         try {
-            byte b;
-            List<Byte> bytes = new ArrayList<>();
-            while ((b = readByte()) != 0) {
-                bytes.add(b);
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            int b;
+            while ((b = in.readUnsignedByte()) != (terminator & 0xFF)) {
+                buf.write(b);
             }
-            byte[] bArray = new byte[bytes.size()];
-            int i = 0;
-            for (Byte bb: bytes){
-                bArray[i++] = bb;
-            }
-            return new String(bArray);
+            return buf.toString(StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
             throw new FieldReadException("Can not read bytes for null-terminated string", e);
         }
@@ -80,61 +77,30 @@ public abstract class GenericLoader implements Loader {
 
     private boolean readString(Field f) throws
             FieldReadException, IOException {
-        String result = null;
+        StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
+        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
 
-        StringTerminator t = null;
-        try {
-            t = AnnotationHelper.getAnnotation(instance.getClass(), f, StringTerminator.class);
-        } catch (AnnotationNotSpecifiedException ee) {
-            ContainerSize cs;
-            try {
-                cs = AnnotationHelper.getAnnotation(instance.getClass(), f, ContainerSize.class);
-            } catch (AnnotationNotSpecifiedException eee) {
-            }
-        }
-
-        byte terminator = 0;
-
+        String result;
         if (t != null) {
-            terminator = t.value();
+            result = readNullTerminatedString(t.value());
+        } else if (cs != null) {
+            result = new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1);
+        } else {
+            result = readNullTerminatedString((byte) 0); // default: null-terminated string
         }
-        if (t != null || (t == null && cs == null)) {
-            byte b;
-            StringBuilder builder = new StringBuilder();
-            while ((b = readByte()) != terminator) {
-                builder.append((char) b);
+
+        try {
+            Method m = methodsByField.get(f);
+            if (m == null) {
+                m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+                methodsByField.put(f, m);
             }
-            result = builder.toString();
+            m.invoke(instance, result);
+            return true;
+        } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+            throw new FieldReadException("Can not receive setter for " + instance.getClass().getName() +
+                    " class, field " + f.getName(), e);
         }
-
-
-        if (result == null) {
-            long containerSize = getContainerSize(f);
-
-            if (containerSize != 0) {
-                Object obj = readByteArray(containerSize);
-                result = new String((byte[]) obj);
-            }
-        }
-
-
-        if (result != null) {
-            try {
-                Method m = methodsByField.get(f);
-                if (m == null) {
-                    m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                    methodsByField.put(f, m);
-                }
-                m.invoke(instance, result);
-                return true;
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
-                throw new FieldReadException("Can not receive setter for " + instance.getClass().getName() +
-                        " class, field " + f.getName());
-            }
-        }
-
-        return false;
-
     }
 
     private boolean readArray(Field f) throws
@@ -495,7 +461,7 @@ public abstract class GenericLoader implements Loader {
             o = readNumber(clazz, bigEndian);
 
         } else if (clazz.equals(String.class)) {
-            o = readNullTerminatedString();
+            o = readNullTerminatedString((byte) 0);
         } else {
             o = readClassInstance(clazz);
         }

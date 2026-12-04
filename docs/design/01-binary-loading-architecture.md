@@ -127,20 +127,21 @@ if (skipBytes > 0) {
 
 `readContainer(Field f)` dispatches on the field type: `java.util.List` → `readList`, array →
 `readArray`, `String.class` → `readString`, `java.util.Map` → `readMap`; anything else returns
-`false` so the caller falls through to `readClassInstance`. `readString` supports two encodings:
+`false` so the caller falls through to `readClassInstance`. `readString` supports three encodings,
+selected with two `AnnotationHelper.getAnnotationOrNull` lookups:
 ```java
-StringTerminator t = AnnotationHelper.getAnnotation(instance.getClass(), f, StringTerminator.class);
+StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
+ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
 ```
-reads `readByte()` in a loop until `t.value()` is seen, appending `(char) b` to a
-`StringBuilder`; when the annotation is absent (`AnnotationNotSpecifiedException` is caught and
-skipped) it takes `getContainerSize(f)` and does `new String((byte[]) readByteArray(containerSize))`.
-A zero container size leaves the value `null`, so the method returns `false` and the field is
-reported as unreadable (`FieldReadException("Can not read java.lang.String")` from
-`InputStreamLoader.readField`). The branch condition is `if (t != null || (t == null && cs == null))`,
-but the `ContainerSize` lookup result is assigned to a `cs` declared inside the `catch` block and
-is out of scope there: the `cs` read by that condition is the `ClassSwitcher cs` field that
-`GenericLoader` itself declares, so the terminated read only happens when `StringTerminator` is
-present and a string without it always takes the `ContainerSize` path.
+With `StringTerminator` present the value is read until `t.value()` is seen by
+`readNullTerminatedString(byte terminator)` — a loop on `in.readUnsignedByte()` that decodes the
+bytes as ISO-8859-1. Otherwise `ContainerSize` selects a fixed-size read:
+`new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`. With neither
+annotation the field defaults to a null-terminated string, terminator `0`; `getContainerSize`
+is not called in that branch, so its `Long.MAX_VALUE` fallback is unreachable from `readString`.
+When both annotations are present the terminator branch wins. The terminated branches wrap
+`EOFException` in `FieldReadException`; the fixed-size branch propagates the raw `IOException`
+from `readByteArray`.
 
 `readMap(Field f)` treats a `Map` field like a list of pairs. It takes both generic parameters as
 key and value class, obtains the target map from the getter (an existing `Map` is filled in place),
@@ -232,9 +233,9 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
 - **Skipping is per-field metadata, not a field type** — `SkipBytes` resets the stream position
   before a field is read, so padding/reserved bytes need no dummy field; a dynamic count is allowed
   by naming a counter getter (`fieldName()`) instead of hard-coding `value()`.
-- **Strings are byte-oriented, not charset-oriented** — a terminated `String` is built by casting
-  each raw byte to a `char` and the fixed-length variant uses the platform default charset of
-  `new String(byte[])`; the terminator byte itself is consumed from the stream but not stored.
+- **Strings are byte-oriented, not charset-oriented** — a terminated `String` is decoded one
+  byte per char (ISO-8859-1), and the fixed-length variant uses the same decoding; the
+  terminator byte itself is consumed from the stream but not stored.
 
 ## Source Files
 
