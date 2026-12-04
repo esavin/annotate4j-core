@@ -10,6 +10,7 @@ import annotate4j.core.validation.exceptions.ValidationIllegalAccessException;
 import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
 import java.util.HashSet;
 import java.util.List;
@@ -96,8 +97,9 @@ public class DuplicateFieldOrderIndexValidator implements Validator {
                 HasInheritor<Class> hi;
 
                 try {
-                    hi = (HasInheritor<Class>) clazz.newInstance();
-                } catch (InstantiationException e) {
+                    hi = (HasInheritor<Class>) clazz.getDeclaredConstructor().newInstance();
+                } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
+                    // no no-arg constructor, an abstract class/interface, or the constructor threw
                     throw new ValidationInstantiationException(clazz, e);
                 } catch (IllegalAccessException e) {
                     throw new ValidationIllegalAccessException(clazz, e);

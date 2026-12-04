@@ -7,6 +7,7 @@ import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
 import java.util.HashSet;
 import java.util.List;
@@ -140,8 +141,9 @@ public class SupportedTypeValidator implements Validator {
             if (ReflectionHelper.isDirectImplements(clazz, HasInheritor.class)) {
                 HasInheritor<Class> hi;
                 try {
-                    hi = (HasInheritor<Class>) clazz.newInstance();
-                } catch (InstantiationException e) {
+                    hi = (HasInheritor<Class>) clazz.getDeclaredConstructor().newInstance();
+                } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
+                    // no no-arg constructor, an abstract class/interface, or the constructor threw
                     throw new ValidationInstantiationException(clazz, e);
                 } catch (IllegalAccessException e) {
                     throw new ValidationIllegalAccessException(clazz, e);
@@ -149,11 +151,12 @@ public class SupportedTypeValidator implements Validator {
                 for (Class c : hi.getInheritors()) {
                     if (!supportedClasses.contains(c)) {
                         try {
-                            Object obj = c.newInstance();
+                            Object obj = c.getDeclaredConstructor().newInstance();
                             if (!clazz.isInstance(obj)) {
                                 throw new InheritanceException(c, clazz);
                             }
-                        } catch (InstantiationException e) {
+                        } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
+                            // no no-arg constructor, an abstract class/interface, or the constructor threw
                             throw new ValidationInstantiationException(c, e);
                         } catch (IllegalAccessException e) {
                             throw new ValidationIllegalAccessException(c, e);

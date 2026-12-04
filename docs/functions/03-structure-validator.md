@@ -85,8 +85,8 @@ type while sharing the `processedSwitches`/`processedTypes` sets through its two
 constructor, so nested structures each get their own index set.
 
 Validation is reflection-only and structure-static: `SupportedTypeValidator` calls
-`clazz.newInstance()` on `HasInheritor` implementations to enumerate inheritors, so those
-classes need an accessible no-argument constructor.
+`clazz.getDeclaredConstructor().newInstance()` on `HasInheritor` implementations to enumerate
+inheritors, so those classes need an accessible no-argument constructor.
 
 The TestNG test `ValidatorTest` reads every class in the `data` packages of
 `src/test/java/annotate4j/core/tests/validation/` and asserts that the `@CauseException`

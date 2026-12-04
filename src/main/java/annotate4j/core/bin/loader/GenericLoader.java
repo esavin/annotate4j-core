@@ -236,7 +236,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
     private Object readClassInstance(Class clazz) throws FieldReadException {
         Object obj;
         try {
-            obj = clazz.newInstance();
+            obj = clazz.getDeclaredConstructor().newInstance();
             if (isNeedInjection) {
                 try {
                     InputStreamLoader.injectVariable(obj, injectedVariable);
@@ -244,7 +244,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     throw new FieldReadException("Can not inject variables into " + clazz.getName(), e);
                 }
             }
-        } catch (InstantiationException | IllegalAccessException e) {
+        } catch (ReflectiveOperationException e) {
+            // NoSuchMethodException: no no-arg constructor; InstantiationException: abstract
+            // class or interface; IllegalAccessException: inaccessible constructor;
+            // InvocationTargetException: the constructor itself threw
             throw new FieldReadException("Can not instantiate new instance of " + clazz.getName() + " class", e);
         }
 

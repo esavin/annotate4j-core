@@ -50,15 +50,16 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
             throw new ResolvedClassNotFoundException(object.getClass().getName(), key);
         }
         try {
-            V instance = clazz.newInstance();
+            V instance = clazz.getDeclaredConstructor().newInstance();
             if (injectedVariable != null) {
                 InputStreamLoader.injectVariable(instance, injectedVariable);
             }
             return instance;
-        } catch (InstantiationException e1) {
-            throw new ResolveException(e1);
-        } catch (IllegalAccessException e2) {
-            throw new ResolveException(e2);
+        } catch (ReflectiveOperationException e) {
+            // NoSuchMethodException: no no-arg constructor; InstantiationException: abstract
+            // class or interface; IllegalAccessException: inaccessible constructor;
+            // InvocationTargetException: the constructor itself threw
+            throw new ResolveException("Can not instantiate new instance of " + clazz.getName() + " class", e);
         }
     }
 
