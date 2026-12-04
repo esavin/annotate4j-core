@@ -68,7 +68,12 @@ public class FieldsBuilder {
             Field f = ff[i];
             try {
                 int index = ReflectionHelper.getOrder(instance.getClass(), f);
-                m.put(index, f);
+                Field prev = m.put(index, f);
+                if (prev != null) {
+                    throw new IllegalStateException("Duplicate @FieldOrder index " + index
+                            + ": fields '" + prev.getName() + "' and '" + f.getName()
+                            + "' in class " + f.getDeclaringClass().getName());
+                }
             } catch (OrderNotSpecifiedException e) {
                 //skip it. does not working with this field
             }

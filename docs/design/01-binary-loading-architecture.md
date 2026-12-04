@@ -66,7 +66,10 @@ what matters.
 `buildFields(Object instance, Object parent)` merges the declared fields of the class with those
 of its superclass chain, keeps only fields carrying `FieldOrder`
 (`ReflectionHelper.getOrder` throws `OrderNotSpecifiedException` for the rest) and sorts them by
-index in a `TreeMap`. The result is cached per `ClassPair` (instance class name, parent class
+index in a `TreeMap`. Two fields sharing the same `@FieldOrder` index make `buildFields` throw
+`IllegalStateException` naming both fields and the class (a duplicate would otherwise silently
+drop one field and desynchronize the stream); the throw happens before the result is cached, so
+a broken class is never cached. The result is cached per `ClassPair` (instance class name, parent class
 name). The method is called with the *parent object* so that, after a class switch, only the
 fields not yet read are returned (`if (((Class) instance).getName().equals(parent.getClass().getCanonicalName())) return new Field[0];`).
 `buildFields(Class clazz)` is the simpler variant used by the validator (a `Set<Field>`).
