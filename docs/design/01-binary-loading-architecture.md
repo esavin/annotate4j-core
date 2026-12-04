@@ -321,7 +321,7 @@ defaults.
   creator, so the caches live exactly as long as one load tree.
 - **No static field cache in `FieldsBuilder`** — `buildFields(Object, Object)` computes the
   ordered field array on every call (issue 09). The old static cache keyed by class-name pairs
-  (`ClassPair`) handed a class loaded by one classloader the `Field[]` of a same-named class
+  handed a class loaded by one classloader the `Field[]` of a same-named class
   loaded by another classloader, pinned every loaded class and its classloader forever, and
   threw a bare `NullPointerException` when the parent object was not an ancestor of the
   instance class; the per-call reflection cost is small next to the I/O of the load itself.

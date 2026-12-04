@@ -19,7 +19,7 @@ import java.nio.file.Paths;
 
 /**
  * Tests for issue 09: the static {@code FieldsBuilder.fieldCash} cache was keyed by
- * {@code ClassPair} — a pair of class-NAME strings. Two classes with the same fully
+ * a pair of class-NAME strings. Two classes with the same fully
  * qualified name loaded by two different classloaders share one cache entry, so the
  * second class gets the first class's {@code Field[]} (fields of a foreign Class object,
  * and a wrong read when the layouts differ). The static map also pins every cached
