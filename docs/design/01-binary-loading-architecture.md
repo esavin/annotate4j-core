@@ -1,0 +1,266 @@
+# Binary Loading Architecture Design
+
+## Overview
+
+The library maps binary layouts onto ordinary Java classes. Format knowledge lives entirely in
+annotations on the target classes; the runtime (`annotate4j.core.bin`) contains only generic
+reflection code. Loading is a depth-first walk over the ordered fields of the target class,
+performed by self-cloning loader instances that share one `DataInput` and one byte counter.
+
+## Architecture / Components
+
+### Structural interfaces (`annotate4j.core`)
+**File:** src/main/java/annotate4j/core/Loader.java, src/main/java/annotate4j/core/DumpBuilder.java
+**Purpose:** minimal contracts the load/dump implementations fulfil, and the plug-in points via
+which a concrete format project can supply its own loader/dumper.
+**API / Interface:**
+```java
+public interface Loader {
+    Object load() throws FieldReadException;
+}
+```
+```java
+public interface DumpBuilder {
+    void dump(Object obj) throws FieldWriteException;
+}
+```
+
+`StructureDescriptor` (src/main/java/annotate4j/core/StructureDescriptor.java) describes a user
+structure: `getStructureClass()`, `getShortDescription()`, and optional `getLoader(InputStream)`
+/ `getDumpBuilder(OutputStream)` returning `null` when the standard implementations suffice.
+`HasInheritor<T>` returns the concrete subclass (`getInheritor()`, `getInheritors()`),
+`Converter<F, T>` converts between representations
+(`T convert(F from, T to) throws UnsupportedGenericClassesException, ConvertationException` —
+both checked exceptions live in `annotate4j.core.exceptions`,
+src/main/java/annotate4j/core/exceptions/) and `StringResolver` maps an index to a
+`String`. At this commit the core module only declares these interfaces — it contains no
+registry of descriptors and no default loader factory.
+
+### Annotation metadata
+**File:** src/main/java/annotate4j/core/bin/annotation/ (order, byte order, containers),
+src/main/java/annotate4j/core/annotation/ (prefix/postfix)
+**Purpose:** the only place where layout is expressed.
+- `FieldOrder` (`int index()`, `@Target(FIELD)`) — position of the field in the byte stream.
+- `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order.
+- `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`).
+- `StringTerminator` (`byte value()`, default `0`, `@Target({ElementType.FIELD})`,
+  `@Retention(RetentionPolicy.RUNTIME)`) — the byte that ends a `String` field value.
+- `SkipBytes` (`String fieldName()`, `int value()`, `@Target({ElementType.FIELD})`,
+  `@Retention(RetentionPolicy.RUNTIME)`) — skip bytes of the stream before a field value is read;
+  `value()` gives a literal count, `fieldName()` names a getter that supplies a dynamic count.
+- `Inject` (`String fieldName()`, `@Repeatable(InjectContainer.class)`) — copy a value from
+  another field's getter into nested structures. `InjectContainer` (`Inject[] value()`,
+  `@Target({ElementType.FIELD})`, `@Retention(RetentionPolicy.RUNTIME)`) is the container that
+  lets one field carry several `@Inject` annotations.
+- `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — literal bytes
+  around a dumped string/container.
+
+Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Class, Field, Class)`, which
+only inspects the field itself (the setter lookup is commented out), so field-level placement is
+what matters.
+
+### Field ordering
+**File:** src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java
+**Purpose:** turn a class plus its parent object into the ordered `Field[]` the loader iterates.
+`buildFields(Object instance, Object parent)` merges the declared fields of the class with those
+of its superclass chain, keeps only fields carrying `FieldOrder`
+(`ReflectionHelper.getOrder` throws `OrderNotSpecifiedException` for the rest) and sorts them by
+index in a `TreeMap`. The result is cached per `ClassPair` (instance class name, parent class
+name). The method is called with the *parent object* so that, after a class switch, only the
+fields not yet read are returned (`if (((Class) instance).getName().equals(parent.getClass().getCanonicalName())) return new Field[0];`).
+`buildFields(Class clazz)` is the simpler variant used by the validator (a `Set<Field>`).
+
+### Loader (`GenericLoader` / `InputStreamLoader`)
+**File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
+**Purpose:** all reading primitives, container handling and cloning.
+**API / Interface:**
+```java
+public abstract class GenericLoader implements Loader {
+    protected DataInput in;
+    protected Object instance = null;
+    Object parent = null;
+    Map<String, Object> injectedVariable;
+```
+With the exception of `in` and `instance`, the loader state (`parent`, `injectedVariable`,
+`isNeedInjection`, `cs`) is package-private and the helper read methods (`readClassInstance`,
+`readContainer`, `readNumber`, ...) are package-private or `private`, so the only supported
+public entry point for callers and subclasses is the `Loader` interface implemented by
+`InputStreamLoader`.
+`InputStreamLoader` (src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java) wraps an
+`InputStream` in a `DataInputStream`:
+```java
+public InputStreamLoader(InputStream is, Object instance) {
+```
+and implements `load()`: iterate `FieldsBuilder.buildFields(instance, parent)` → per field, handle
+`Inject` / `InjectContainer` → `readField(f)` → then ask the `ClassSwitcher` whether the instance must be replaced
+by an inheritor.
+
+Setter lookups are memoised in one static map declared on `GenericLoader`:
+```java
+protected static final Map<Field,Method> methodsByField = new HashMap<>();
+```
+`InputStreamLoader.readField` and `GenericLoader.readString` consult that map first and call
+`ReflectionHelper.getSetter` only on a miss, so loading many records of the same structure re-uses
+the resolved `Method` per `Field` instead of reflecting again.
+
+Annotation metadata is memoised the same way for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
+keeps the resolved holder in a second static map declared next to it:
+```java
+protected static final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
+```
+The map holds the resolved `SkipBytes` annotation itself; a field without the annotation is
+cached as a `null` value and `getSkipBytes` guards the lookup with
+`if (!skipBytesForField.containsKey(f))`, so "not looked up yet" and "no annotation" stay
+distinguishable and a missing annotation costs one lookup per field. A non-zero `value()` is
+returned as-is, otherwise the getter
+`ReflectionHelper.getGetter(instance.getClass(), fieldName())` is invoked and its numeric result is
+used; a missing getter or a non-numeric value yields `0`, while a failing getter invocation is
+wrapped in a `FieldReadException`.
+`InputStreamLoader.readField` applies the result at the very start of the method:
+```java
+int skipBytes = getSkipBytes(f);
+if (skipBytes > 0) {
+    in.skipBytes(skipBytes);
+}
+```
+
+`readContainer(Field f)` dispatches on the field type: `java.util.List` → `readList`, array →
+`readArray`, `String.class` → `readString`, `java.util.Map` → `readMap`; anything else returns
+`false` so the caller falls through to `readClassInstance`. `readString` supports two encodings:
+```java
+StringTerminator t = AnnotationHelper.getAnnotation(instance.getClass(), f, StringTerminator.class);
+```
+reads `readByte()` in a loop until `t.value()` is seen, appending `(char) b` to a
+`StringBuilder`; when the annotation is absent (`AnnotationNotSpecifiedException` is caught and
+skipped) it takes `getContainerSize(f)` and does `new String((byte[]) readByteArray(containerSize))`.
+A zero container size leaves the value `null`, so the method returns `false` and the field is
+reported as unreadable (`FieldReadException("Can not read java.lang.String")` from
+`InputStreamLoader.readField`). The branch condition is `if (t != null || (t == null && cs == null))`,
+but the `ContainerSize` lookup result is assigned to a `cs` declared inside the `catch` block and
+is out of scope there: the `cs` read by that condition is the `ClassSwitcher cs` field that
+`GenericLoader` itself declares, so the terminated read only happens when `StringTerminator` is
+present and a string without it always takes the `ContainerSize` path.
+
+`readMap(Field f)` treats a `Map` field like a list of pairs. It takes both generic parameters as
+key and value class, obtains the target map from the getter (an existing `Map` is filled in place),
+otherwise allocates `new HashMap()` and stores it with a setter resolved as
+`ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class)` — the setter is looked
+up with `List.class`, not `Map.class`. Pairs are read with
+`readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)`, i.e. with a `null`
+`Field`, which is why `readContainerEntry` guards the `LittleEndian` test with `f != null` and why
+map keys/values are always big-endian. On `EOFException` with `Long.MAX_VALUE == containerSize`
+the in-flight key (and, when available, the value read or the partial instance carried by the
+`FieldReadException`) is put into the map instead of propagating the failure. `readList` follows
+the same shape: fill the list returned by the getter, and only call the setter when the loader
+created the list itself.
+
+The numeric read helpers (`readLong`, `readInt`, `readShort`, `readByte`) and the array
+readers (`readByteArray`, `readShortArray`, `readIntArray`, `readLongArray`) are thin wrappers
+over `DataInput`; the loader keeps no byte counter of its own.
+
+### Class switching
+**File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
+**Purpose:** after the fields of a class annotated/implemented as `HasInheritor` are read, pick
+the concrete subclass and continue reading its own fields.
+`switchClass(T object, Map<String, Object> injectedVariable)` returns the object unchanged when
+the class does not directly implement `HasInheritor`; otherwise it asks `hi.getInheritor()`, and
+if `InheritorNotFoundException` is raised it consults the configured
+`List<ExternalClassProvider>` (`setExternalClassProviders`). `CastHelperImpl.cast(parent, inheritor)`
+copies every field that carries `FieldOrder` from parent to inheritor through getter/setter
+pairs, throwing `ClassesNotInSameHierarchyException` if `parent.getClass().isInstance(inheritor)`
+is false.
+
+### Injection
+`InputStreamLoader.injectVariable(Object injectable, Map<String, Object> injectedVariable)` walks
+the map and calls the matching setter (an `ArrayList` value is matched against `List.class`).
+`isNeedInjection` on `GenericLoader` makes every cloned loader re-inject the map into newly
+created nested instances, so a value read once at the top is available deep in the tree.
+
+`Inject` is declared `@Repeatable(InjectContainer.class)`, so a field can carry several
+injection declarations. `InputStreamLoader.load()` resolves them per field by collecting a
+`List<Inject>`: a lone `@Inject` is found with
+`AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, Inject.class)`, and a repeated set
+is expanded from the container obtained with
+`AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, InjectContainer.class)` via
+`injects.addAll(Arrays.asList(injectContainer.value()))`.
+Every collected `Inject` is then resolved the same way: `load()` looks the value up in
+`injectedVariable`, then falls back to the getter of `inject.fieldName()`, throws
+`FieldReadException("Can not receive field ...")` when neither yields a value, and finally puts
+the value into the map under that same `fieldName()` key (setting `isNeedInjection = true`)
+before the field itself is read normally. Because the map is keyed by `fieldName()`, several
+declarations on one field simply populate several keys.
+On the receiving side `InputStreamLoader.injectVariable` treats injection as best-effort: a
+`NoSuchMethodException` (the target class has no setter for that key) is caught and the variable
+is skipped, while `IllegalAccessException` / `InvocationTargetException` still raise
+`ResolveException`. `GenericLoader.readClassInstance` calls `InputStreamLoader.injectVariable(obj,
+injectedVariable)` on every newly created nested instance while `isNeedInjection` is set.
+
+### Error handling
+- `FieldReadException` (src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java)
+  carries an optional `partialCreatedInstance` (getter/setter) used by `readList` and `readMap`
+  when the last record of a container is truncated by `EOFException`.
+- `readNumber` returns `null` for field types it does not handle (numeric `long`/`int`/`short`/
+  `byte` and their wrappers are read); callers treat `null` as "not a number" and fall through to
+  container/nested-object reading. `NotSupportedTypeException`
+  (src/main/java/annotate4j/core/bin/exceptions/NotSupportedTypeException.java) is no longer
+  raised by `readNumber` at this commit, although `InputStreamLoader.readField` still catches it.
+- `ResolveException`, `ResolvedClassNotFoundException`, `OrderNotSpecifiedException`,
+  `AnnotationNotSpecifiedException`, `WrongContainerSizeFieldException`,
+  `WrongContainerSizeFieldTypeException` and `UnspecifiedContainerSizeException` complete the
+  `annotate4j.core.bin.exceptions` package; `FieldWriteException`
+  (src/main/java/annotate4j/core/bin/dump/exceptions/FieldWriteException.java) is the dump-side
+  failure type.
+
+## Design Decisions
+
+- **Explicit ordering instead of declaration order** — `FieldOrder` exists because
+  `Class.getDeclaredFields()` has no defined order (`FieldOrder` Javadoc references
+  `Class#getFields()` / `Class#getDeclaredFields()`).
+- **Self-cloning instead of recursive construction** — `GenericLoader.clone()` creates a new
+  `InputStreamLoader` over the same `DataInput` and the injection map, so nesting stays cheap
+  and shares one stream position.
+- **Optional delegation** — `StructureDescriptor.getLoader` / `getDumpBuilder` return `null` to
+  select the standard implementation, keeping format-specific loaders out of the core.
+- **Annotation-driven dispatch** — `readField` tries numeric read, then container (`List`, array,
+  `String` or `Map`), then nested class; the field's Java type (and, for containers, its generic
+  parameters) alone decides the representation, while `StringTerminator` / `ContainerSize` only
+  parameterise the length of a `String` value or the number of container entries.
+- **Containers are filled, not replaced** — `readList` and `readMap` reuse the collection
+  returned by the field's getter and call the setter only when they had to allocate one, so a
+  structure class may pre-populate a container (for example for injected data) and keep it.
+- **Skipping is per-field metadata, not a field type** — `SkipBytes` resets the stream position
+  before a field is read, so padding/reserved bytes need no dummy field; a dynamic count is allowed
+  by naming a counter getter (`fieldName()`) instead of hard-coding `value()`.
+- **Strings are byte-oriented, not charset-oriented** — a terminated `String` is built by casting
+  each raw byte to a `char` and the fixed-length variant uses the platform default charset of
+  `new String(byte[])`; the terminator byte itself is consumed from the stream but not stored.
+
+## Source Files
+
+- src/main/java/annotate4j/core/Loader.java - load contract
+- src/main/java/annotate4j/core/DumpBuilder.java - dump contract
+- src/main/java/annotate4j/core/Converter.java - representation conversion contract
+- src/main/java/annotate4j/core/exceptions/ConvertationException.java - conversion failure
+- src/main/java/annotate4j/core/exceptions/UnsupportedGenericClassesException.java - unsupported converter generics
+- src/main/java/annotate4j/core/StructureDescriptor.java - user structure description
+- src/main/java/annotate4j/core/HasInheritor.java - dynamic subclass contract
+- src/main/java/annotate4j/core/bin/loader/GenericLoader.java - abstract loading primitives
+- src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
+- src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction and cache
+- src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
+- src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
+- src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup
+- src/main/java/annotate4j/core/bin/utils/AnnotationHelper.java - annotation lookup on fields
+- src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter/setter naming
+- src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
+- src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
+- src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations
+- src/main/java/annotate4j/core/bin/annotation/StringTerminator.java - terminator byte for `String` fields
+- src/main/java/annotate4j/core/bin/annotation/SkipBytes.java - bytes to skip before a field
+- src/main/java/annotate4j/core/bin/annotation/FieldOrder.java - field ordering metadata
+- src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - byte order metadata
+- src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance
+
+---
+*Last updated: 2026-12-04*
+*Areas: annotate4j-core, annotate4j.core.bin*

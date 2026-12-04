@@ -1,0 +1,159 @@
+# Structure Validation Design
+
+## Overview
+
+`annotate4j.core.validation` verifies that a class hierarchy can be loaded/dumped by the
+reflection-based engine before any binary data is touched. Validation is read-only, recursive
+over field types and `HasInheritor` subclasses, and reports every problem as a subclass of
+`ValidationException`.
+
+## Architecture / Components
+
+### Validator contract and composite
+**File:** src/main/java/annotate4j/core/validation/Validator.java, src/main/java/annotate4j/core/validation/ValidatorImpl.java
+**Purpose:** single method contract and the default chain of validators.
+**API / Interface:**
+```java
+public interface Validator {
+    public void validate(Class clazz) throws ValidationException;
+}
+```
+```java
+    @Override
+    public void validate(Class clazz) throws ValidationException {
+        new SupportedTypeValidator().validate(clazz);
+        new DuplicateFieldOrderIndexValidator().validate(clazz);
+        new OrderedFieldValidator().validate(clazz);
+    }
+```
+
+### SupportedTypeValidator
+**File:** src/main/java/annotate4j/core/validation/SupportedTypeValidator.java
+**Purpose:** guarantee that every ordered field of the hierarchy (and of every inheritor) is a
+type the engine can read.
+**API / Interface:** `private static Set<Class> supportedClasses` is filled with
+```java
+        supportedClasses.add(int.class);
+        supportedClasses.add(Integer.class);
+        supportedClasses.add(short.class);
+        supportedClasses.add(Short.class);
+        supportedClasses.add(long.class);
+        supportedClasses.add(Long.class);
+        supportedClasses.add(byte.class);
+        supportedClasses.add(Byte.class);
+//        supportedClasses.add(String.class);
+        supportedClasses.add(int[].class);
+        supportedClasses.add(byte[].class);
+        supportedClasses.add(long[].class);
+        supportedClasses.add(short[].class);
+```
+For a `List` field the element type is extracted from the `ParameterizedType`, for an array the
+component type; anything else is validated recursively. A class whose hierarchy has no
+`FieldOrder`-annotated field fails with `MissingOrderedFieldsException`. When the class directly
+implements `HasInheritor`, each class from `getInheritors()` is instantiated and checked with
+`clazz.isInstance(obj)`, failing with `InheritanceException` if it is not in the hierarchy.
+
+`String.class` appears in the block above only as a comment: a `String` field annotated with
+`FieldOrder` is recursed into like a nested class, its hierarchy has no ordered field, and the
+resulting `MissingOrderedFieldsException` is rethrown as `UnsupportedTypeException`. So at this
+commit `String` fields fail validation although the loader and the dumper support them; no sample
+class under `src/test/java/annotate4j/core/tests/validation/data/` has a `String` field, so
+`ValidatorTest` does not exercise this mismatch.
+
+### DuplicateFieldOrderIndexValidator
+**File:** src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java
+**Purpose:** a byte stream can contain each position only once, so two ordered fields of the
+same hierarchy must not share an index.
+**API / Interface:** `private void validate(Class clazz, Set<Integer> set)` recurses into the
+superclass first, then
+```java
+            if (order != null) {
+                if (set.contains(order.index())) {
+                    throw new DuplicateFieldOrderIndexException(clazz.getName(), field.getName(), order.index());
+                } else {
+                    set.add(order.index());
+                }
+            }
+```
+The two-argument constructor `DuplicateFieldOrderIndexValidator(Set<Class> processedSwitches, Set<Class> processedTypes)`
+propagates traversal state to child validators so each nested type is visited once but gets its
+own index set.
+
+### OrderedFieldValidator
+**File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
+**Purpose:** visitor over every `FieldOrder`-annotated field; also follows `List` generic
+arguments, array/field types and `HasInheritor.getInheritors()`.
+**API / Interface:**
+```java
+    private void internalValidate(Class clazz, Field field) throws ValidationException {
+        new SetterValidator(field).validate(clazz);
+        new GetterValidator(field).validate(clazz);
+        new ContainerValidator(field).validate(clazz);
+    }
+```
+This method is documented in the class Javadoc as the extension point for custom validators.
+`systemTypes` (`String`, `Short`, `Integer`, `Byte`, `Long`) are not recursed into.
+
+### Field validators
+**File:** src/main/java/annotate4j/core/validation/FieldValidator.java and its subclasses
+**Purpose:** per-field checks; `FieldValidator` is `abstract` and holds `protected Field field`.
+- `SetterValidator` — `ReflectionHelper.getSetter(clazz, field.getName(), field.getType())` must
+  exist and be public (`(mod | 1) != mod` ⇒ `SetterNotFoundException`).
+- `GetterValidator` — a public no-argument getter must exist and its return type must equal the
+  field type (`GetterNotFoundException`).
+- `ContainerValidator` — validates `ContainerSize`:
+  `AmbiguousContainerSizeValueException` if `cs.value() > 0 && !cs.fieldName().isEmpty()`;
+  otherwise it looks the named counter up in `FieldsBuilder.buildFields(clazz)`.
+  When a field with that name exists, its type must be numeric
+  (`checkForNumberType`) and its `FieldOrder.index()` must not be greater than the container
+  field's (`CounterFieldNotInitializedException`). When no such field exists, the validator
+  falls back to a getter — `ReflectionHelper.getGetter(clazz, cs.fieldName())` — and checks its
+  return type instead; only if that getter is also absent does it raise
+  `MissingContainerSizeFieldException`. The numeric check accepts `Number`, `int`, `long`,
+  `byte` or `short` and otherwise raises `WrongContainerSizeTypeException`.
+
+### Exception hierarchy
+**File:** src/main/java/annotate4j/core/validation/exceptions/
+`ValidationException` is the base; siblings include `UnsupportedTypeException`,
+`MissingOrderedFieldsException`, `DuplicateFieldOrderIndexException`, `SetterNotFoundException`,
+`GetterNotFoundException`, `InheritanceException`, `AmbiguousContainerSizeValueException`,
+`MissingContainerSizeFieldException`, `WrongContainerSizeTypeException`,
+`CounterFieldNotInitializedException`, `ValidationInstantiationException` and
+`ValidationIllegalAccessException`.
+
+## Design Decisions
+
+- **Static validation, dynamic runtime** — the loader/dumper assume valid metadata; the
+  validators move those mistakes to a pre-flight check with descriptive exceptions.
+- **Visitor + composite** — `ValidatorImpl` chains independent validators, while
+  `OrderedFieldValidator.internalValidate` composes field-level validators, so both new
+  whole-hierarchy checks and new per-field checks can be added without touching the others.
+- **Memoisation for cyclic/large hierarchies** — static `processedClasses`/`supportedClasses`
+  sets in `SupportedTypeValidator` and instance sets in `OrderedFieldValidator` /
+  `DuplicateFieldOrderIndexValidator` prevent infinite recursion over self-referencing classes.
+- **Reflection-only, instantiate-to-inspect** — `HasInheritor` implementations are instantiated
+  to enumerate alternates, which is why validation requires accessible no-argument constructors
+  (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).
+
+## Source Files
+
+- src/main/java/annotate4j/core/validation/Validator.java - validation contract
+- src/main/java/annotate4j/core/validation/ValidatorImpl.java - default validator chain
+- src/main/java/annotate4j/core/validation/SupportedTypeValidator.java - supported type traversal
+- src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - index uniqueness
+- src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - field visitor
+- src/main/java/annotate4j/core/validation/FieldValidator.java - abstract field validator base
+- src/main/java/annotate4j/core/validation/SetterValidator.java - setter presence/visibility
+- src/main/java/annotate4j/core/validation/GetterValidator.java - getter presence/visibility/type
+- src/main/java/annotate4j/core/validation/ContainerValidator.java - container size metadata
+- src/main/java/annotate4j/core/validation/exceptions/WrongContainerSizeTypeException.java - non-numeric container size type/getter
+- src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
+- src/main/java/annotate4j/core/validation/exceptions/ValidationInstantiationException.java - instantiation failure
+- src/main/java/annotate4j/core/validation/exceptions/ValidationIllegalAccessException.java - access failure
+- src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - field enumeration used by the validators
+- src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test
+- src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
+
+---
+*Last updated: 2026-12-04*
+*Areas: annotate4j-core, annotate4j.core.validation*
