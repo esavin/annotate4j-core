@@ -11,63 +11,72 @@ import java.util.*;
  */
 public class FieldsBuilder {
 
-    private static Map<ClassPair, Field[]> fieldCash = new Hashtable<ClassPair, Field[]>();
-
+    /**
+     * Builds the array of fields of {@code instance}, ordered by {@link FieldOrder},
+     * walking the superclass chain up to (but not including) the class of {@code parent}.
+     *
+     * <p>The result is not cached (issue 09): the method runs once per structure per load,
+     * so the reflection cost is small next to the stream I/O, while the old static cache
+     * keyed by class-name strings handed a class loaded by one classloader the fields of a
+     * same-named class loaded by another classloader, pinned every loaded class (and its
+     * classloader) forever, and died with a bare {@code NullPointerException} when the
+     * parent was not an ancestor of the instance class.
+     *
+     * @param instance the structure instance (or a {@code Class}) to build the fields for
+     * @param parent   the object whose class ends the walk: fields declared by that class
+     *                 and its ancestors are not included; pass an {@code Object} instance
+     *                 to include the whole hierarchy
+     * @return the ordered fields of {@code instance} declared below {@code parent}'s class
+     * @throws IllegalArgumentException if {@code instance} or {@code parent} is {@code null},
+     *         or {@code parent} is not an instance of a class in {@code instance}'s hierarchy
+     */
     public static Field[] buildFields(Object instance, Object parent) {
+        if (instance == null) {
+            throw new IllegalArgumentException("instance must not be null");
+        }
+        if (parent == null) {
+            throw new IllegalArgumentException("parent must not be null");
+        }
+        Class<?> instanceClass = (instance instanceof Class) ? (Class<?>) instance : instance.getClass();
+        Class<?> parentClass = parent.getClass();
+        if (parentClass != Object.class && !parentClass.isAssignableFrom(instanceClass)) {
+            throw new IllegalArgumentException("parent class " + parentClass.getName()
+                    + " is not an ancestor of " + instanceClass.getName());
+        }
+        return buildFieldsBelow(instanceClass, parentClass);
+    }
 
-        String className;
-        String parentClassName = parent.getClass().getName();
-        if (instance instanceof Class) {
-            className = ((Class) instance).getName();
-        } else {
-            className = instance.getClass().getName();
-        }
-        ClassPair cp = new ClassPair(className, parentClassName);
-        if (fieldCash.containsKey(cp)) {
-            return fieldCash.get(cp);
-        }
+    /**
+     * Returns the ordered fields declared by {@code instanceClass} and its superclasses
+     * strictly below {@code parentClass} (the {@code parentClass} fields themselves are
+     * excluded — they were already read by the time the walk reaches the parent object).
+     */
+    private static Field[] buildFieldsBelow(Class<?> instanceClass, Class<?> parentClass) {
+        Field[] fs = instanceClass.getDeclaredFields();
 
-        Object superClass;
-        Field[] fs;
-        if (instance instanceof Class) {
-            if (((Class) instance).getName().equals(parent.getClass().getCanonicalName())) {
-                fieldCash.put(cp, new Field[0]);
-                return new Field[0];
-            }
-            Class cl = (Class) instance;
-            fs = cl.getDeclaredFields();
-            superClass = cl.getGenericSuperclass();
-        } else {
-            superClass = instance.getClass().getSuperclass();
-            fs = instance.getClass().getDeclaredFields();
-        }
+        Class<?> superClass = instanceClass.getSuperclass();
+        Field[] parentFields = (superClass == null || superClass == parentClass)
+                ? new Field[0]
+                : buildFieldsBelow(superClass, parentClass);
 
-        Field[] parentFields = FieldsBuilder.buildFields(superClass, parent);
-        int fsLength = 0;
-        if (fs != null) {
-            fsLength = fs.length;
-        }
+        int fsLength = fs.length;
         Field[] ff = new Field[fsLength + parentFields.length];
         int k;
         for (k = 0; k < parentFields.length; k++) {
             ff[k] = parentFields[k];
         }
-
-        if (fs != null) {
-            for (int j = 0; j < fsLength; j++) {
-                ff[k] = fs[j];
-                k++;
-            }
+        for (int j = 0; j < fsLength; j++) {
+            ff[k] = fs[j];
+            k++;
         }
         if (ff.length < 1) {
-            fieldCash.put(cp, new Field[0]);
             return new Field[0];
         }
         Map<Integer, Field> m = new TreeMap<Integer, Field>();
         for (int i = 0; i < ff.length; i++) {
             Field f = ff[i];
             try {
-                int index = ReflectionHelper.getOrder(instance.getClass(), f);
+                int index = ReflectionHelper.getOrder(instanceClass, f);
                 Field prev = m.put(index, f);
                 if (prev != null) {
                     throw new IllegalStateException("Duplicate @FieldOrder index " + index
@@ -88,7 +97,6 @@ public class FieldsBuilder {
             fields[i] = f;
             i++;
         }
-        fieldCash.put(cp, fields);
         return fields;
     }
 

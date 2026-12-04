@@ -68,10 +68,15 @@ of its superclass chain, keeps only fields carrying `FieldOrder`
 (`ReflectionHelper.getOrder` throws `OrderNotSpecifiedException` for the rest) and sorts them by
 index in a `TreeMap`. Two fields sharing the same `@FieldOrder` index make `buildFields` throw
 `IllegalStateException` naming both fields and the class (a duplicate would otherwise silently
-drop one field and desynchronize the stream); the throw happens before the result is cached, so
-a broken class is never cached. The result is cached per `ClassPair` (instance class name, parent class
-name). The method is called with the *parent object* so that, after a class switch, only the
-fields not yet read are returned (`if (((Class) instance).getName().equals(parent.getClass().getCanonicalName())) return new Field[0];`).
+drop one field and desynchronize the stream). The result is not cached (issue 09):
+`buildFields` runs once per structure per load, so the reflection cost is small next to the
+stream I/O, while the old static cache keyed by class-name strings collided for same-named
+classes from different classloaders and pinned every loaded class (and its classloader)
+forever. `buildFields` fails fast with `IllegalArgumentException` when the parent object is
+not an ancestor of the instance class (previously a bare `NullPointerException` deep in the
+recursion). The method is called with the *parent object* so that, after a class switch, only
+the fields not yet read are returned (the recursive walk stops when it reaches the parent
+object's class, by class identity).
 `buildFields(Class clazz)` is the simpler variant used by the validator (a `Set<Field>`).
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
@@ -249,6 +254,12 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
   sibling subclasses because the key is the `Field` while the cached setter is resolved against
   the instance's runtime class. The repeated setter lookup after a clone is cheap next to the
   I/O of the load itself.
+- **No static field cache in `FieldsBuilder`** — `buildFields(Object, Object)` computes the
+  ordered field array on every call (issue 09). The old static cache keyed by class-name pairs
+  (`ClassPair`) handed a class loaded by one classloader the `Field[]` of a same-named class
+  loaded by another classloader, pinned every loaded class and its classloader forever, and
+  threw a bare `NullPointerException` when the parent object was not an ancestor of the
+  instance class; the per-call reflection cost is small next to the I/O of the load itself.
 - **Optional delegation** — `StructureDescriptor.getLoader` / `getDumpBuilder` return `null` to
   select the standard implementation, keeping format-specific loaders out of the core.
 - **Annotation-driven dispatch** — `readField` tries numeric read, then container (`List`, array,
@@ -276,7 +287,7 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
 - src/main/java/annotate4j/core/HasInheritor.java - dynamic subclass contract
 - src/main/java/annotate4j/core/bin/loader/GenericLoader.java - abstract loading primitives
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
-- src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction and cache
+- src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup
