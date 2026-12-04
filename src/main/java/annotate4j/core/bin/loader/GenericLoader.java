@@ -387,11 +387,11 @@ public abstract class GenericLoader implements Loader {
 
         if (newMap) {
             try {
-                Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class);
+                Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
                 m.invoke(instance, map);
             } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
                 throw new FieldReadException("Can not call setter for " + instance.getClass().getName() +
-                        " class, field " + f.getName());
+                        " class, field " + f.getName(), e);
             }
         }
         return true;

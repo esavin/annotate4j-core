@@ -41,24 +41,20 @@ type the engine can read.
         supportedClasses.add(Long.class);
         supportedClasses.add(byte.class);
         supportedClasses.add(Byte.class);
-//        supportedClasses.add(String.class);
+        supportedClasses.add(String.class);
         supportedClasses.add(int[].class);
         supportedClasses.add(byte[].class);
         supportedClasses.add(long[].class);
         supportedClasses.add(short[].class);
 ```
-For a `List` field the element type is extracted from the `ParameterizedType`, for an array the
+For a `List` field the element type is extracted from the `ParameterizedType`, for a `Map` field
+both key and value types are extracted and each is checked by
+`validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
+anything else is validated recursively), for an array the
 component type; anything else is validated recursively. A class whose hierarchy has no
 `FieldOrder`-annotated field fails with `MissingOrderedFieldsException`. When the class directly
 implements `HasInheritor`, each class from `getInheritors()` is instantiated and checked with
 `clazz.isInstance(obj)`, failing with `InheritanceException` if it is not in the hierarchy.
-
-`String.class` appears in the block above only as a comment: a `String` field annotated with
-`FieldOrder` is recursed into like a nested class, its hierarchy has no ordered field, and the
-resulting `MissingOrderedFieldsException` is rethrown as `UnsupportedTypeException`. So at this
-commit `String` fields fail validation although the loader and the dumper support them; no sample
-class under `src/test/java/annotate4j/core/tests/validation/data/` has a `String` field, so
-`ValidatorTest` does not exercise this mismatch.
 
 ### DuplicateFieldOrderIndexValidator
 **File:** src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java

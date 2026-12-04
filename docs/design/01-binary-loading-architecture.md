@@ -148,8 +148,8 @@ from `readByteArray`.
 `readMap(Field f)` treats a `Map` field like a list of pairs. It takes both generic parameters as
 key and value class, obtains the target map from the getter (an existing `Map` is filled in place),
 otherwise allocates `new HashMap()` and stores it with a setter resolved as
-`ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class)` — the setter is looked
-up with `List.class`, not `Map.class`. Pairs are read with
+`ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` — the setter is looked
+up by the field's declared type. Pairs are read with
 `readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)`, i.e. with a `null`
 `Field`, which is why `readContainerEntry` guards the `LittleEndian` test with `f != null` and why
 map keys/values are always big-endian. On `EOFException` with `Long.MAX_VALUE == containerSize`

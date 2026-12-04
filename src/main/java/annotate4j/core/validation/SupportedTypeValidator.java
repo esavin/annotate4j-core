@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.ParameterizedType;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -32,7 +33,7 @@ public class SupportedTypeValidator implements Validator {
         supportedClasses.add(Long.class);
         supportedClasses.add(byte.class);
         supportedClasses.add(Byte.class);
-//        supportedClasses.add(String.class);
+        supportedClasses.add(String.class);
         supportedClasses.add(int[].class);
         supportedClasses.add(byte[].class);
         supportedClasses.add(long[].class);
@@ -64,6 +65,12 @@ public class SupportedTypeValidator implements Validator {
                     if (supportedClasses.contains(fieldType)) {
                         continue;
                     }
+                }
+                if (Map.class.isAssignableFrom(fieldType)) {
+                    ParameterizedType mapType = (ParameterizedType) field.getGenericType();
+                    validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[0]);
+                    validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[1]);
+                    continue;
                 }
                 if (fieldType.isArray()) {
                     fieldType = fieldType.getComponentType();
@@ -141,6 +148,26 @@ public class SupportedTypeValidator implements Validator {
             }
         }
 
+    }
+
+    private void validateContainerEntryType(Class clazz, Field field, Class entryType) throws ValidationException {
+        if (supportedClasses.contains(entryType)) {
+            return;
+        }
+        try {
+            if (log.isLoggable(Level.FINE)) {
+                log.fine("processing class: " + clazz.getName() + ", entryType: " + entryType.getName() + ", field: " + field.getName());
+            }
+            validate(entryType);
+        } catch (UnsupportedTypeException ute) {
+            if (ute.getTypeName() == null && ute.getFieldName() == null) {
+                throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
+            } else {
+                throw ute;
+            }
+        } catch (MissingOrderedFieldsException mofe) {
+            throw new UnsupportedTypeException(clazz.getName(), field.getName(), mofe.getClazz().getName());
+        }
     }
 
 

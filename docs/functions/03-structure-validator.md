@@ -13,13 +13,10 @@ is reported as a `ValidationException` subtype from
 - Entry point `ValidatorImpl.validate(Class clazz)` runs `SupportedTypeValidator`,
   `DuplicateFieldOrderIndexValidator` and `OrderedFieldValidator` in that order.
 - `SupportedTypeValidator` — verifies that every `FieldOrder` annotation reference resolves to a
-  supported type: `int`/`Integer`, `short`/`Short`, `long`/`Long`, `byte`/`Byte`, the arrays
-  `int[]`, `byte[]`, `long[]`, `short[]`, `List` of a supported type, or a nested annotated
+  supported type: `int`/`Integer`, `short`/`Short`, `long`/`Long`, `byte`/`Byte`, `String`,
+  the arrays `int[]`, `byte[]`, `long[]`, `short[]`, `List` of a supported type, `Map` whose key
+  and value types are both supported, or a nested annotated
   class; a class hierarchy without any ordered field fails with `MissingOrderedFieldsException`.
-  Note: `String.class` is commented out of `supportedClasses` at this commit, so a `String` field
-  annotated with `FieldOrder` fails validation with `UnsupportedTypeException` even though the
-  loader and the dumper handle `String` fields; the validation test data contains no `String`
-  fields, so this mismatch is not exercised by `ValidatorTest`.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
@@ -56,6 +53,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract base holding the field
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG test over annotated sample classes
+- src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - consumer of validated structures

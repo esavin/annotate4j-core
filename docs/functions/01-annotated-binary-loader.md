@@ -107,8 +107,8 @@ recognised; `readList` takes the element type from the field's generic parameter
 `GenericLoader.readMap(Field f)` mirrors `readList`: it obtains the existing map through
 `ReflectionHelper.getGetter(instance.getClass(), f.getName())`, otherwise creates a `new HashMap()`
 and, only in that case, stores it through
-`ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class)` (note the setter is
-looked up with `List.class`, not `Map.class`). The pairs are read with
+`ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` (the setter is
+looked up by the field's declared type). The pairs are read with
 `readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)` — with a `null`
 `Field`, so no `LittleEndian` annotation applies to map entries and they are always big-endian.
 `readList` follows the same "fill the existing list, set only when newly created" pattern. Inside
