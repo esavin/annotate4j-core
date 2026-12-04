@@ -16,6 +16,7 @@ structure read with the loader can be written back in the same layout.
 - Big-endian by default; a `short`/`Short`, `int`/`Integer` or `long`/`Long` field annotated with
   `LittleEndian` is written with its bytes reversed (`Short.reverseBytes`,
   `Integer.reverseBytes`, `Long.reverseBytes`) before `writeShort`/`writeInt`/`writeLong`.
+  The same applies element-wise to `short[]` and `int[]` fields annotated with `LittleEndian`.
 - `String` fields are written as bytes (`writeBytes`).
 - Arrays of `byte`, `int`, `short` and `String` are written element by element.
 - `List` elements are written recursively; `String` elements directly, other elements through
@@ -58,12 +59,14 @@ builder.dump(obj);
 `writeField(Field f)` tries, in order: `writeNumber(f)`, `writeContainer(f)`, `writeString(f)`,
 `writeClassInstance(f)`; if all fail it throws `FieldWriteException`.
 
-Byte order: `writeNumber(Field f)` sets `boolean bigEndian = true` and clears it when
-`f.getDeclaredAnnotation(LittleEndian.class) != null`, then passes the flag to
+Byte order: `isBigEndian(Field)` returns `false` when
+`f.getDeclaredAnnotation(LittleEndian.class) != null`. `writeNumber(Field f)` passes the flag to
 `writeInt(Field f, boolean bigEndian)`, `writeShort(Field f, boolean bigEndian)` and
-`writeLong(Field f, boolean bigEndian)`. The flag is not propagated to `writeShortArray(Field f)` /
-`writeIntArray(Field f)` (element writes stay big-endian), nor to `writeByte(Field f)` (single
-byte, no order). The getter-less `writeNumber()`/`writeInt()`/`writeShort()`/`writeLong()` path
+`writeLong(Field f, boolean bigEndian)`, and `writeArray(Field f, Class type)` passes it to
+`writeShortArray(Field f, boolean bigEndian)` / `writeIntArray(Field f, boolean bigEndian)`,
+where every element is reversed with `Short.reverseBytes`/`Integer.reverseBytes`. The flag does
+not apply to `writeByte(Field f)` (single byte, no order) or `writeByteArray(Field f)`. The
+getter-less `writeNumber()`/`writeInt()`/`writeShort()`/`writeLong()` path
 used when `dump` receives a bare `Number` is likewise always big-endian. Values are read through
 JavaBean getters (`ReflectionHelper.getGetter(instance.getClass(), f)`), so a public getter is
 required for every ordered field.

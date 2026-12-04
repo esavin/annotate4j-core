@@ -41,7 +41,8 @@ registry of descriptors and no default loader factory.
 src/main/java/annotate4j/core/annotation/ (prefix/postfix)
 **Purpose:** the only place where layout is expressed.
 - `FieldOrder` (`int index()`, `@Target(FIELD)`) — position of the field in the byte stream.
-- `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order.
+- `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order (on dump also
+  applied element-wise to `short[]` and `int[]` fields).
 - `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`).
 - `StringTerminator` (`byte value()`, default `0`, `@Target({ElementType.FIELD})`,
   `@Retention(RetentionPolicy.RUNTIME)`) — the byte that ends a `String` field value.

@@ -115,10 +115,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeNumber(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException {
         Class fieldType = f.getType();
-        boolean bigEndian = true;
-        if (f.getDeclaredAnnotation(LittleEndian.class) != null) {
-            bigEndian = false;
-        }
+        boolean bigEndian = isBigEndian(f);
         if (fieldType.equals(int.class) || fieldType.equals(Integer.class)) {
             writeInt(f, bigEndian);
             return true;
@@ -137,6 +134,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             return true;
         }
         return false;
+    }
+
+    private boolean isBigEndian(Field f) {
+        return f.getDeclaredAnnotation(LittleEndian.class) == null;
     }
 
     private void writeByte() throws IOException {
@@ -281,10 +282,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             return writeByteArray(f);
         }
         if (type.equals(int.class)) {
-            return writeIntArray(f);
+            return writeIntArray(f, isBigEndian(f));
         }
         if (type.equals(short.class)) {
-            return writeShortArray(f);
+            return writeShortArray(f, isBigEndian(f));
         }
         if (type.equals(String.class)) {
             return writeStringArray(f);
@@ -318,25 +319,31 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         return true;
     }
 
-    private boolean writeShortArray(Field f) throws NoSuchMethodException,
+    private boolean writeShortArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         short[] array = (short[]) m.invoke(instance);
         for (int i = 0; i < array.length; i++) {
             short b = array[i];
+            if (!bigEndian) {
+                b = Short.reverseBytes(b);
+            }
             out.writeShort(b);
         }
         return true;
     }
 
-    private boolean writeIntArray(Field f) throws NoSuchMethodException,
+    private boolean writeIntArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         int[] array = (int[]) m.invoke(instance);
         for (int i = 0; i < array.length; i++) {
             int b = array[i];
+            if (!bigEndian) {
+                b = Integer.reverseBytes(b);
+            }
             out.writeInt(b);
         }
         return true;
