@@ -31,22 +31,37 @@ public interface Validator {
 **File:** src/main/java/annotate4j/core/validation/SupportedTypeValidator.java
 **Purpose:** guarantee that every ordered field of the hierarchy (and of every inheritor) is a
 type the engine can read.
-**API / Interface:** `private static Set<Class> supportedClasses` is filled with
+**API / Interface:** the base set of supported simple types lives in a static set
+`SUPPORTED_SIMPLE_TYPES`, filled once and copied into per-instance state on construction:
 ```java
-        supportedClasses.add(int.class);
-        supportedClasses.add(Integer.class);
-        supportedClasses.add(short.class);
-        supportedClasses.add(Short.class);
-        supportedClasses.add(long.class);
-        supportedClasses.add(Long.class);
-        supportedClasses.add(byte.class);
-        supportedClasses.add(Byte.class);
-        supportedClasses.add(String.class);
-        supportedClasses.add(int[].class);
-        supportedClasses.add(byte[].class);
-        supportedClasses.add(long[].class);
-        supportedClasses.add(short[].class);
+    private static final Set<Class> SUPPORTED_SIMPLE_TYPES = new HashSet<Class>();
+
+    static {
+        SUPPORTED_SIMPLE_TYPES.add(int.class);
+        SUPPORTED_SIMPLE_TYPES.add(Integer.class);
+        SUPPORTED_SIMPLE_TYPES.add(short.class);
+        SUPPORTED_SIMPLE_TYPES.add(Short.class);
+        SUPPORTED_SIMPLE_TYPES.add(long.class);
+        SUPPORTED_SIMPLE_TYPES.add(Long.class);
+        SUPPORTED_SIMPLE_TYPES.add(byte.class);
+        SUPPORTED_SIMPLE_TYPES.add(Byte.class);
+        SUPPORTED_SIMPLE_TYPES.add(String.class);
+        SUPPORTED_SIMPLE_TYPES.add(int[].class);
+        SUPPORTED_SIMPLE_TYPES.add(byte[].class);
+        SUPPORTED_SIMPLE_TYPES.add(long[].class);
+        SUPPORTED_SIMPLE_TYPES.add(short[].class);
+    }
 ```
+```java
+    private final Set<Class> processedClasses = new HashSet<Class>();
+    private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
+    private final Set<Class> inProgressClasses = new HashSet<Class>();
+```
+All validation state is per instance (`ValidatorImpl` creates a new `SupportedTypeValidator`
+per `validate()` call), so nothing is shared between validations or retained by the JVM. A
+class is added to `processedClasses` only after a successful validation, and
+`inProgressClasses` (add on enter, remove in `finally`) breaks recursion over cyclic type
+graphs such as a class containing a field of its own type.
 For a `List` field the element type is extracted from the `ParameterizedType`, for a `Map` field
 both key and value types are extracted and each is checked by
 `validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
@@ -124,9 +139,12 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Visitor + composite** — `ValidatorImpl` chains independent validators, while
   `OrderedFieldValidator.internalValidate` composes field-level validators, so both new
   whole-hierarchy checks and new per-field checks can be added without touching the others.
-- **Memoisation for cyclic/large hierarchies** — static `processedClasses`/`supportedClasses`
-  sets in `SupportedTypeValidator` and instance sets in `OrderedFieldValidator` /
-  `DuplicateFieldOrderIndexValidator` prevent infinite recursion over self-referencing classes.
+- **Memoisation for cyclic/large hierarchies** — per-instance `processedClasses` /
+  `supportedClasses` sets in `SupportedTypeValidator` (a class is memoised only after a
+  successful validation, so a failed validation fails again on retry) with a separate
+  `inProgressClasses` set breaking infinite recursion over self-referencing classes; instance
+  sets in `OrderedFieldValidator` / `DuplicateFieldOrderIndexValidator` do the same for the
+  other traversals.
 - **Reflection-only, instantiate-to-inspect** — `HasInheritor` implementations are instantiated
   to enumerate alternates, which is why validation requires accessible no-argument constructors
   (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).

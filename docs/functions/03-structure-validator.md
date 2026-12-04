@@ -33,8 +33,10 @@ is reported as a `ValidationException` subtype from
   as a JavaBean getter.
 - `InheritanceException` / `ValidationInstantiationException` / `ValidationIllegalAccessException`
   cover inheritor classes that cannot be instantiated or are not instances of the switched class.
-- Results for processed classes are memoised in static sets (`processedClasses`,
-  `supportedClasses` in `SupportedTypeValidator`), so a large hierarchy is walked once.
+- Results for successfully validated classes are memoised in per-instance sets
+  (`processedClasses`, `supportedClasses` in `SupportedTypeValidator`), so a large hierarchy
+  is walked once per `validate()` call; a failed validation is not memoised and fails again
+  on retry.
 
 ## Related Documentation
 
