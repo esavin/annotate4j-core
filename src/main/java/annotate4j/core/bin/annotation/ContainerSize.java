@@ -29,4 +29,12 @@ public @interface ContainerSize {
 
     long value() default -1;
 
+    /**
+     * Read the container until the end of the stream instead of using a fixed or
+     * counter-based size. Can not be combined with {@link #value()} or {@link #fieldName()}.
+     *
+     * @return true when the container is read until end of stream
+     */
+    boolean untilEof() default false;
+
 }
