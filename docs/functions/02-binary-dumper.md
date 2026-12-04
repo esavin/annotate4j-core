@@ -35,7 +35,8 @@ structure read with the loader can be written back in the same layout.
   literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
   mirroring the loader's skip.
 - Nested annotated objects are written recursively through `writeClassInstance`.
-- `FieldPrefix` is emitted before a string/container value and `FieldPostfix` after it
+- `FieldPrefix` is emitted before a string, container-element or nested-object value and
+  `FieldPostfix` after it
   (`FieldPrefix.value()`, `FieldPostfix.value()`); their `skipIfFieldNull()` flag controls
   whether the prefix/postfix is written when the field value is `null`.
 - A bare `Number` passed to `dump` is handled by `writeNumber()`, writing `Long`, `Integer`,

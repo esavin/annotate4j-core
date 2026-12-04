@@ -46,7 +46,7 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
 **Purpose:** the only place where layout is expressed.
 - `FieldOrder` (`int index()`, `@Target(FIELD)`) — position of the field in the byte stream.
 - `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order (on dump also
-  applied element-wise to `short[]` and `int[]` fields).
+  applied element-wise to `short[]`, `int[]` and `long[]` fields).
 - `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`,
   `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count),
   `fieldName()` (a counter field), or `untilEof() = true` (read until the end of the
@@ -62,7 +62,8 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   `@Target({ElementType.FIELD})`, `@Retention(RetentionPolicy.RUNTIME)`) is the container that
   lets one field carry several `@Inject` annotations.
 - `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — literal bytes
-  around a dumped string/container (dump-only metadata: the loader never reads them).
+  around a dumped string, container element or nested object (dump-only metadata: the loader
+  never reads them).
 
 Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Field, Class)`, which
 only inspects the field itself, so field-level placement is
@@ -96,11 +97,15 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected DataInput in;
     protected Object instance = null;
     Object parent = null;
+    CountingInputStream countingStream;
     Map<String, Object> injectedVariable;
+    boolean isNeedInjection = false;
+    ClassSwitcher cs = new ClassSwitcherImpl();
 ```
-With the exception of `in` and `instance`, the loader state (`parent`, `injectedVariable`,
-`isNeedInjection`, `cs`) is package-private and the helper read methods (`readClassInstance`,
-`readContainer`, `readNumber`, ...) are package-private or `private`, so the only supported
+With the exception of `in` and `instance`, the loader state (`parent`, `countingStream`,
+`injectedVariable`, `isNeedInjection`, `cs`) is package-private and the helper read methods
+(`readClassInstance`, `readContainer`, `readNumber`, ...) are package-private, `protected`
+or `private` — none is public — so the only supported
 public entry point for callers and subclasses is the `Loader` interface implemented by
 `InputStreamLoader`.
 `InputStreamLoader` (src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java) wraps an
@@ -203,7 +208,9 @@ validator rejects such structures up front with `MissingContainerSizeException`)
 `readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
 `FieldReadException` before any array is allocated, and handles the until-EOF marker by
 collecting elements into a growable buffer that is converted to the array type afterwards, so
-until-EOF reading works uniformly for arrays, lists and maps.
+until-EOF reading works uniformly for arrays, lists and maps. A `String[]` array is read
+element by element through `readContainerEntry` (each element null-terminated), exactly like
+the elements of a `List<String>`.
 
 End-of-stream semantics (issue 14): `InputStreamLoader` wraps the input stream in a
 `CountingInputStream` (src/main/java/annotate4j/core/bin/loader/CountingInputStream.java) that
@@ -341,7 +348,7 @@ defaults.
 - **Containers are filled, not replaced** — `readList` and `readMap` reuse the collection
   returned by the field's getter and call the setter only when they had to allocate one, so a
   structure class may pre-populate a container (for example for injected data) and keep it.
-- **Skipping is per-field metadata, not a field type** — `SkipBytes` resets the stream position
+- **Skipping is per-field metadata, not a field type** — `SkipBytes` advances the stream position
   before a field is read, so padding/reserved bytes need no dummy field; a dynamic count is allowed
   by naming a counter getter (`fieldName()`) instead of hard-coding `value()`.
 - **Strings are byte-oriented, not charset-oriented** — a terminated `String` is decoded one

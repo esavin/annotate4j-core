@@ -24,9 +24,10 @@ Java packages (all under the `annotate4j.core` root package):
   `StructureDescriptor`, `HasSubclass` (`HasInheritor` is its deprecated predecessor),
   `StringResolver`.
   Files: `src/main/java/annotate4j/core/`.
-- `annotate4j.core.exceptions` — checked failure types of the `Converter` contract:
-  `ConversionException` (`ConvertationException` is its deprecated misspelled predecessor),
-  `UnsupportedGenericClassesException`.
+- `annotate4j.core.exceptions` — checked failure types: `ConversionException`
+  (`ConvertationException` is its deprecated misspelled predecessor) and
+  `UnsupportedGenericClassesException` for the `Converter` contract,
+  `InheritorNotFoundException` for the `HasSubclass` subclass lookup.
   Files: `src/main/java/annotate4j/core/exceptions/`.
 - `annotate4j.core.annotation` — format-independent prefix/postfix annotations placed on
   fields: `FieldPrefix`, `FieldPostfix`.

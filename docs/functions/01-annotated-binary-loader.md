@@ -14,7 +14,9 @@ injects the values through the JavaBean setters.
   (`FieldOrder.index()`), because reflection does not define field order.
 - Scalar types `byte`, `short`, `int`, `long` (and their boxed forms) read from a `DataInput`.
 - Big-endian by default; a field annotated with `LittleEndian` is read reversed.
-- Arrays of `byte`/`short`/`int`/`long` and `List<T>` containers whose size comes from
+- Arrays of `byte`/`short`/`int`/`long` (always read big-endian) and `String[]` arrays
+  (each element read as a null-terminated string, mirroring the dumper), and `List<T>`
+  containers, whose size comes from
   the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
   `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or
   `ContainerSize.untilEof()` — `true` reads the container until the end of the stream
@@ -168,6 +170,8 @@ this loader expects (`StringTerminator.value()`, default `0`, none for `Containe
 strings) and mirrors `SkipBytes` with zero bytes, `Map` and `long[]`, so `load(dump(x))`
 reproduces `x` for all supported field types. Note that `FieldPrefix`/`FieldPostfix` are
 dump-only metadata: this loader never reads them, so prefixed fields do not round-trip.
+`@LittleEndian` on an array field is likewise dump-only: the dumper reverses the bytes of
+every element, while this loader always reads arrays big-endian.
 Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
 the format is byte-oriented, one byte per char.
 

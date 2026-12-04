@@ -14,7 +14,8 @@ is reported as a `ValidationException` subtype from
   `DuplicateFieldOrderIndexValidator` and `OrderedFieldValidator` in that order.
 - `SupportedTypeValidator` — verifies that every `FieldOrder` annotation reference resolves to a
   supported type: `int`/`Integer`, `short`/`Short`, `long`/`Long`, `byte`/`Byte`, `String`,
-  the arrays `int[]`, `byte[]`, `long[]`, `short[]`, `List` of a supported type, `Map` whose key
+  the arrays `int[]`, `byte[]`, `long[]`, `short[]` (or an array whose component type is
+  itself supported, such as `String[]`), `List` of a supported type, `Map` whose key
   and value types are both supported, or a nested annotated
   class; a class hierarchy without any ordered field fails with `MissingOrderedFieldsException`.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
