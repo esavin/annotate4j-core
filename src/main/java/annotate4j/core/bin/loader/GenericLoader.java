@@ -25,7 +25,7 @@ import java.util.Map;
 /**
  * @author Eugene Savin
  */
-public abstract class GenericLoader implements Loader {
+public abstract class GenericLoader implements Loader, Cloneable {
 
     protected DataInput in;
     protected Object instance = null;
@@ -508,16 +508,35 @@ public abstract class GenericLoader implements Loader {
         return load();
     }
 
+    /**
+     * Clones this loader for reading one nested structure (see readClassInstance) or one
+     * switched inheritor. The clone is created with super.clone(), so it keeps the runtime
+     * type of this loader: a subclass with overridden read methods stays in charge of the
+     * whole load tree instead of being silently replaced by another loader class (issue 11).
+     *
+     * <p>Shared deliberately between this loader and the clone (same references):
+     * <ul>
+     * <li>{@code in} — all loaders of one load tree read from the same stream and must see
+     * one stream position;</li>
+     * <li>{@code cs} — the same ClassSwitcher context applies to the whole tree;</li>
+     * <li>{@code injectedVariable} — injected values collected anywhere in the tree stay
+     * visible to every loader of the tree (the shared mutable map itself is issue 13);</li>
+     * <li>{@code methodsByField} / {@code skipBytesForField} — the per-instance caches of
+     * issue 08 are shared across the load tree: all clones belong to one single-threaded
+     * load, and sharing lets nested structures and container elements reuse setter and
+     * annotation lookups resolved by sibling loaders.</li>
+     * </ul>
+     * {@code isNeedInjection} is copied explicitly. {@code parent} is reset to a plain
+     * {@code Object} marker so the clone's field walk covers the whole hierarchy of the new
+     * instance (the caller re-sets it via load(inheritor, superClass) when a class switch
+     * must truncate the walk); {@code instance} is overwritten by the caller right after
+     * cloning.
+     */
     @Override
     protected Object clone() throws CloneNotSupportedException {
-        InputStreamLoader loader;
-        if (isNeedInjection) {
-            loader = new InputStreamLoader(in, injectedVariable);
-        } else {
-            loader = new InputStreamLoader(in, null);
-        }
-        loader.setClassSwitcher(cs);
-
+        GenericLoader loader = (GenericLoader) super.clone();
+        loader.parent = new Object();
+        loader.isNeedInjection = this.isNeedInjection;
         return loader;
     }
 

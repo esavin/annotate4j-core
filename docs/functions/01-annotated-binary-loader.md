@@ -32,7 +32,10 @@ injects the values through the JavaBean setters.
   read as a null-terminated string (terminator `0`). Bytes are decoded one byte per char
   (ISO-8859-1); when both annotations are present `StringTerminator` wins.
 - Nested structure classes are instantiated recursively; the loader clones itself over the
-  same `DataInput`, so the stream position is shared.
+  same `DataInput`, so the stream position is shared. `GenericLoader` implements `Cloneable`
+  and `clone()` delegates to `super.clone()`, so the clone keeps the runtime class of the
+  loader — a subclass with overridden read methods also handles the nested structures
+  (issue 11).
 - Variable injection: a field annotated with `Inject` (`String fieldName()`) pulls the value
   from a getter of the current instance (or from an already injected map) and re-injects it into
   nested instances. `Inject` is `@Repeatable(InjectContainer.class)`, so one field can carry
@@ -98,8 +101,10 @@ per-instance `GenericLoader.methodsByField` map and
 cache miss. The cache is an instance field (issue 08): the resolved setter depends on the runtime
 class of the instance, so a JVM-wide static cache could hand a subclass a setter resolved for a
 sibling subclass; per-instance caches also keep concurrent loads independent and let the cached
-`Field` keys be garbage-collected together with the loader. Each self-clone created for a nested
-structure starts with empty caches — the repeated lookup is cheap next to the I/O. A missing setter is tolerated at that point (the `NoSuchMethodException` is swallowed
+`Field` keys be garbage-collected together with the loader. Self-clones created for nested
+structures share the cache maps of their creator (issue 11), so all loaders of one load tree
+reuse the same resolved setters and a container of nested structures pays the lookup once per
+field. A missing setter is tolerated at that point (the `NoSuchMethodException` is swallowed
 in `readField`), so a field whose type is not settable now fails later with
 `FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`
 instead of at lookup time; a public JavaBean setter is still mandatory for the value to be stored.

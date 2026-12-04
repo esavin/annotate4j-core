@@ -84,7 +84,7 @@ object's class, by class identity).
 **Purpose:** all reading primitives, container handling and cloning.
 **API / Interface:**
 ```java
-public abstract class GenericLoader implements Loader {
+public abstract class GenericLoader implements Loader, Cloneable {
     protected DataInput in;
     protected Object instance = null;
     Object parent = null;
@@ -115,8 +115,9 @@ the resolved `Method` per `Field` instead of reflecting again. The map is delibe
 (`instance.getClass()`), while the key is only the `Field`, so a JVM-wide cache could return a
 setter resolved for a sibling subclass; per-instance caches also keep concurrent loads free of
 shared mutable state and let the cached keys (and their classes) be garbage-collected with the
-loader. Each self-clone created for a nested structure starts with empty caches — the repeated
-lookup is cheap next to the I/O.
+loader. The self-clones created for nested structures share both cache maps with their creator
+(issue 11): all loaders of one load tree belong to a single load, so a container of many nested
+structures pays the setter lookup once per field instead of once per element.
 
 Annotation metadata is memoised the same way for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
 keeps the resolved holder in a second per-instance map declared next to it:
@@ -244,16 +245,22 @@ injectedVariable)` on every newly created nested instance while `isNeedInjection
 - **Explicit ordering instead of declaration order** — `FieldOrder` exists because
   `Class.getDeclaredFields()` has no defined order (`FieldOrder` Javadoc references
   `Class#getFields()` / `Class#getDeclaredFields()`).
-- **Self-cloning instead of recursive construction** — `GenericLoader.clone()` creates a new
-  `InputStreamLoader` over the same `DataInput` and the injection map, so nesting stays cheap
-  and shares one stream position.
+- **Self-cloning instead of recursive construction** — `GenericLoader` implements `Cloneable`
+  and `GenericLoader.clone()` delegates to `super.clone()`, so the copy keeps the runtime class
+  of the loader: a subclass with overridden read methods (e.g. `EntrySizeSupportLoader` in
+  annotate4j-classfile) stays in charge of nested structures instead of being silently replaced
+  by a plain `InputStreamLoader` (issue 11). The clone deliberately shares the `DataInput`, the
+  `ClassSwitcher`, the injection map and the two lookup caches with its creator — one stream
+  position, one switch context and one memoisation scope per load tree — while `parent` is
+  reset to a plain `Object` marker so the clone's field walk covers the whole hierarchy of the
+  new instance (the caller re-sets it when a class switch must truncate the walk).
 - **Per-instance loader caches instead of static ones** — `methodsByField` and
   `skipBytesForField` live exactly as long as one loader (one load tree). A static cache was a
   thread-safety hazard (unsynchronised `HashMap` mutated from `load()`), pinned every loaded
   `Field` — and through it the class and its classloader — forever, and could cross-contaminate
   sibling subclasses because the key is the `Field` while the cached setter is resolved against
-  the instance's runtime class. The repeated setter lookup after a clone is cheap next to the
-  I/O of the load itself.
+  the instance's runtime class. Clones created for nested structures share the maps of their
+  creator, so the caches live exactly as long as one load tree.
 - **No static field cache in `FieldsBuilder`** — `buildFields(Object, Object)` computes the
   ordered field array on every call (issue 09). The old static cache keyed by class-name pairs
   (`ClassPair`) handed a class loaded by one classloader the `Field[]` of a same-named class

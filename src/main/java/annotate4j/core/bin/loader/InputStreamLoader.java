@@ -19,7 +19,7 @@ import java.util.logging.Logger;
 /**
  * @author Eugene Savin
  */
-public class InputStreamLoader extends GenericLoader implements Cloneable {
+public class InputStreamLoader extends GenericLoader {
     //private Logger log = Logger.getLogger(InputStreamLoader.class.getName());
 
 
