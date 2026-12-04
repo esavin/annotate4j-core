@@ -1,6 +1,6 @@
 package annotate4j.core.bin.utils;
 
-import annotate4j.core.HasInheritor;
+import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.exceptions.ResolveException;
 import annotate4j.core.bin.exceptions.ResolvedClassNotFoundException;
 import annotate4j.core.exceptions.InheritorNotFoundException;
@@ -22,17 +22,17 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
      * without races on the injected values (issue 13).
      */
     public V switchClass(T object, Map<String, Object> injectedVariable) throws ResolveException {
-        if (!ReflectionHelper.isDirectImplements(object.getClass(), HasInheritor.class)) {
+        if (!ReflectionHelper.isDirectImplementsOrExtends(object.getClass(), HasSubclass.class)) {
             return (V) object;
         }
-        HasInheritor hi = (HasInheritor) object;
+        HasSubclass hs = (HasSubclass) object;
         if (injectedVariable != null) {
-            InputStreamLoader.injectVariable(hi, injectedVariable);
+            InputStreamLoader.injectVariable(hs, injectedVariable);
         }
         Class<V> clazz = null;
         String key = "";
         try {
-            clazz = hi.getInheritor();
+            clazz = hs.getSubclass();
         } catch (InheritorNotFoundException infe) {
             key = infe.getKey();
             if (externalClassProviders != null) {

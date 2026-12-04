@@ -144,7 +144,7 @@ public class InputStreamLoader extends GenericLoader {
                         injectedVariable.put(inject.fieldName(), obj);
                         isNeedInjection = true;
                     } catch (NoSuchMethodException e) {
-                        throw new FieldReadException("Can not found getter for field " + inject.fieldName() + " in class " + instance.getClass().getName());
+                        throw new FieldReadException("Cannot find getter for field " + inject.fieldName() + " in class " + instance.getClass().getName());
                     } catch (IllegalAccessException | IllegalArgumentException | InvocationTargetException e1) {
                         throw new FieldReadException("Can not invoke getter for field " + inject.fieldName() + " in class " + instance.getClass().getName());
                     }

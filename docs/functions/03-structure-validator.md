@@ -21,7 +21,7 @@ is reported as a `ValidationException` subtype from
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
-  `HasInheritor.getInheritors()`. `List` is the only supported collection container: a field
+  `HasSubclass.getSubclasses()`. `List` is the only supported collection container: a field
   whose type is a `Collection` but not a `List` (e.g. `Set`) fails with
   `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
   field's `ParameterizedType`, so a raw `List` or a nested generic such as
@@ -85,8 +85,8 @@ type while sharing the `processedSwitches`/`processedTypes` sets through its two
 constructor, so nested structures each get their own index set.
 
 Validation is reflection-only and structure-static: `SupportedTypeValidator` calls
-`clazz.getDeclaredConstructor().newInstance()` on `HasInheritor` implementations to enumerate
-inheritors, so those classes need an accessible no-argument constructor.
+`clazz.getDeclaredConstructor().newInstance()` on `HasSubclass` implementations to enumerate
+subclasses, so those classes need an accessible no-argument constructor.
 
 The TestNG test `ValidatorTest` reads every class in the `data` packages of
 `src/test/java/annotate4j/core/tests/validation/` and asserts that the `@CauseException`

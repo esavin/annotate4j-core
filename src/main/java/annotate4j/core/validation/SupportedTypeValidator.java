@@ -1,6 +1,6 @@
 package annotate4j.core.validation;
 
-import annotate4j.core.HasInheritor;
+import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ReflectionHelper;
@@ -138,17 +138,17 @@ public class SupportedTypeValidator implements Validator {
         if (!supportedClasses.contains(clazz)) {
             supportedClasses.add(clazz);
 
-            if (ReflectionHelper.isDirectImplements(clazz, HasInheritor.class)) {
-                HasInheritor<Class> hi;
+            if (ReflectionHelper.isDirectImplementsOrExtends(clazz, HasSubclass.class)) {
+                HasSubclass<Class> hs;
                 try {
-                    hi = (HasInheritor<Class>) clazz.getDeclaredConstructor().newInstance();
+                    hs = (HasSubclass<Class>) clazz.getDeclaredConstructor().newInstance();
                 } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
                     // no no-arg constructor, an abstract class/interface, or the constructor threw
                     throw new ValidationInstantiationException(clazz, e);
                 } catch (IllegalAccessException e) {
                     throw new ValidationIllegalAccessException(clazz, e);
                 }
-                for (Class c : hi.getInheritors()) {
+                for (Class c : hs.getSubclasses()) {
                     if (!supportedClasses.contains(c)) {
                         try {
                             Object obj = c.getDeclaredConstructor().newInstance();

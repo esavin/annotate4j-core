@@ -2,7 +2,11 @@ package annotate4j.core.exceptions;
 
 /**
  * @author Eugene Savin
+ * @deprecated misspelled name (there is no word "convertation" in English);
+ *             use {@link ConversionException} instead, which extends this class
+ *             so existing {@code catch (ConvertationException)} blocks keep working
  */
+@Deprecated
 public class ConvertationException extends Exception {
     public ConvertationException() {
     }

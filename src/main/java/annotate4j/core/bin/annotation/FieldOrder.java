@@ -6,7 +6,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Declare order in witch the field stored.
+ * Declare the order in which the field is stored.
  * While the implementation uses reflection API and this API does not allow to get <code>Class</code> fields in any
  * particular order.
  *

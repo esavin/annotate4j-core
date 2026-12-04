@@ -26,6 +26,6 @@ public class SetterNotFoundException extends ValidationException {
 
     @Override
     public String getMessage() {
-        return "Can not found public setter for field " + field.getName() + " in class " + clazz.getName();
+        return "Cannot find public setter for field " + field.getName() + " in class " + clazz.getName();
     }
 }

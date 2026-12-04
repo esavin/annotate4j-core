@@ -64,9 +64,10 @@ injects the values through the JavaBean setters.
   field named by `SkipBytes.fieldName()` (`String fieldName() default ""`,
   `int value() default 0`); only positive counts are applied.
 - Dynamic subclass selection after the fields of a structural class are read: if the class
-  implements `HasInheritor`, the recorded field values are used to obtain the concrete
-  inheritor class, the already read values are copied into it (`CastHelperImpl.cast`) and
-  loading continues on the inheritor.
+  implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), the recorded field
+  values are used to obtain the concrete
+  subclass, the already read values are copied into it (`CastHelperImpl.cast`) and
+  loading continues on the subclass.
 - Partial instance on end of file between top-level fields: when the stream ends while a
   top-level structure is only partially read, the thrown `FieldReadException` carries the
   partially created instance via `getPartialCreatedInstance()` — either because at least one
@@ -95,7 +96,8 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/bin/annotation/SkipBytes.java - number of bytes to skip before a field
 - src/main/java/annotate4j/core/bin/annotation/FieldOrder.java - field ordering
 - src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - byte order switch
-- src/main/java/annotate4j/core/HasInheritor.java - interface enabling dynamic subclass selection
+- src/main/java/annotate4j/core/HasSubclass.java - interface enabling dynamic subclass selection
+  (`HasInheritor.java` is its deprecated predecessor, kept with default bridges)
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - resolves the inheritor class
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - copies read field values to the inheritor
 

@@ -85,7 +85,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             try {
                 writeField(f);
             } catch (NoSuchMethodException e) {
-                throw new FieldWriteException("Can not found getter for " + f.getName() + " in class " + instance.getClass().getName(), e);
+                throw new FieldWriteException("Cannot find getter for " + f.getName() + " in class " + instance.getClass().getName(), e);
             } catch (IllegalAccessException e) {
                 throw new FieldWriteException("Wrong access flag for getter of " + f.getName() + " field in class " + instance.getClass().getName(), e);
             } catch (InvocationTargetException e) {

@@ -14,7 +14,7 @@ public class InheritorNotFoundException extends FieldReadException {
     }
 
     public InheritorNotFoundException(String className, String keyValue) {
-        super("Can not found " + className + " inheritor by key " + keyValue);
+        super("Cannot find " + className + " inheritor by key " + keyValue);
         key = keyValue;
     }
 

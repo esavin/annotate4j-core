@@ -194,7 +194,7 @@ For this library, a Level-2 function doc is warranted by:
   (e.g. `InputStreamLoader`, `OutputStreamBuilder`, `ValidatorImpl`);
 - **Annotations that change runtime behavior** — the format-description annotations are
   this library's primary user interface;
-- **Extension points** — interfaces a format project implements (`HasInheritor`,
+- **Extension points** — interfaces a format project implements (`HasSubclass`,
   `StructureDescriptor`, `ExternalClassProvider`, `Converter`);
 - **Config-gated or annotation-gated features.**
 

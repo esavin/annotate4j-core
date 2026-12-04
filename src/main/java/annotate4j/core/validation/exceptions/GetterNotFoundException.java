@@ -26,6 +26,6 @@ public class GetterNotFoundException extends ValidationException {
 
     @Override
     public String getMessage() {
-        return "Can not found public getter for field " + field.getName() + " in class " + clazz.getName();
+        return "Cannot find public getter for field " + field.getName() + " in class " + clazz.getName();
     }
 }

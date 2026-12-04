@@ -35,6 +35,6 @@ public class AnnotationNotSpecifiedException extends FieldReadException {
      */
     @Override
     public String getMessage() {
-        return "The annotation " + getAnnotationName() + " does not specified for `" + getFieldName() + "` field or for it setter in class " + getClassName();
+        return "The annotation " + getAnnotationName() + " is not specified for `" + getFieldName() + "` field or for its setter in class " + getClassName();
     }
 }

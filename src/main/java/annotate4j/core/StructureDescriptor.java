@@ -30,7 +30,7 @@ public interface StructureDescriptor {
     public Loader getLoader(InputStream inputStream);
 
     /**
-     * DumpBuilder witch will be used to dump structure. The implementation should return null if no specific dump builder needed.
+     * DumpBuilder which will be used to dump structure. The implementation should return null if no specific dump builder needed.
      * In this case the standard dump builder will be used.
      *
      * @param outputStream the output stream to data writing

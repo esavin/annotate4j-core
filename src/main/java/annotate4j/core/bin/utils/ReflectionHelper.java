@@ -112,4 +112,22 @@ public class ReflectionHelper {
         return false;
     }
 
+    /**
+     * Checks whether the class directly implements the given interface or an interface
+     * extending it. Unlike {@link #isDirectImplements}, a directly implemented
+     * subinterface also counts; interfaces merely inherited from a superclass still do
+     * not. This lets the class-switching machinery recognize both {@code HasSubclass}
+     * and its deprecated predecessor {@code HasInheritor} (which extends
+     * {@code HasSubclass}) without referencing the deprecated interface.
+     */
+    public static boolean isDirectImplementsOrExtends(Class clazz, Class _interface) {
+        Class[] interfaces = clazz.getInterfaces();
+        for (Class i : interfaces) {
+            if (_interface.isAssignableFrom(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
 }

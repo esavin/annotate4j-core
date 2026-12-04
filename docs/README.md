@@ -21,10 +21,12 @@ Tests live under `src/test/java`.
 Java packages (all under the `annotate4j.core` root package):
 
 - `annotate4j.core` (root interfaces) — `Loader`, `DumpBuilder`, `Converter`,
-  `StructureDescriptor`, `HasInheritor`, `StringResolver`.
+  `StructureDescriptor`, `HasSubclass` (`HasInheritor` is its deprecated predecessor),
+  `StringResolver`.
   Files: `src/main/java/annotate4j/core/`.
 - `annotate4j.core.exceptions` — checked failure types of the `Converter` contract:
-  `ConvertationException`, `UnsupportedGenericClassesException`.
+  `ConversionException` (`ConvertationException` is its deprecated misspelled predecessor),
+  `UnsupportedGenericClassesException`.
   Files: `src/main/java/annotate4j/core/exceptions/`.
 - `annotate4j.core.annotation` — format-independent prefix/postfix annotations placed on
   fields: `FieldPrefix`, `FieldPostfix`.

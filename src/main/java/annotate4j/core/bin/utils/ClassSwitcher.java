@@ -1,14 +1,14 @@
 package annotate4j.core.bin.utils;
 
-import annotate4j.core.HasInheritor;
+import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.exceptions.ResolveException;
 
 import java.util.Map;
 
 /**
- * Provides mechanism to switch class <code>T</code> to inheritor <code>V</code>
- * This mechanism will be performed if <code>T</code> implements {@link HasInheritor}
- * interface
+ * Provides mechanism to switch class <code>T</code> to its subclass <code>V</code>
+ * This mechanism will be performed if <code>T</code> implements {@link HasSubclass}
+ * interface (or its deprecated predecessor {@code HasInheritor})
  *
  * @author Eugene Savin
  */

@@ -28,11 +28,15 @@ public interface DumpBuilder {
 `StructureDescriptor` (src/main/java/annotate4j/core/StructureDescriptor.java) describes a user
 structure: `getStructureClass()`, `getShortDescription()`, and optional `getLoader(InputStream)`
 / `getDumpBuilder(OutputStream)` returning `null` when the standard implementations suffice.
-`HasInheritor<T>` returns the concrete subclass (`getInheritor()`, `getInheritors()`),
+`HasSubclass<T>` returns the concrete subclass (`getSubclass()`, `getSubclasses()`; the
+deprecated predecessor `HasInheritor` with `getInheritor()`/`getInheritors()` still works
+through default bridges),
 `Converter<F, T>` converts between representations
-(`T convert(F from, T to) throws UnsupportedGenericClassesException, ConvertationException` —
+(`T convert(F from, T to) throws UnsupportedGenericClassesException, ConversionException` —
 both checked exceptions live in `annotate4j.core.exceptions`,
-src/main/java/annotate4j/core/exceptions/) and `StringResolver` maps an index to a
+src/main/java/annotate4j/core/exceptions/; `ConversionException` extends the deprecated
+misspelled `ConvertationException`, so old catch blocks keep working) and `StringResolver`
+maps an index to a
 `String`. At this commit the core module only declares these interfaces — it contains no
 registry of descriptors and no default loader factory.
 
@@ -217,10 +221,12 @@ evidence. A sized container never treats end of stream as normal termination.
 
 ### Class switching
 **File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
-**Purpose:** after the fields of a class annotated/implemented as `HasInheritor` are read, pick
+**Purpose:** after the fields of a class annotated/implemented as `HasSubclass` are read, pick
 the concrete subclass and continue reading its own fields.
 `switchClass(T object, Map<String, Object> injectedVariable)` returns the object unchanged when
-the class does not directly implement `HasInheritor`; otherwise it asks `hi.getInheritor()`, and
+the class does not directly implement `HasSubclass` or its deprecated predecessor
+`HasInheritor` (`ReflectionHelper.isDirectImplementsOrExtends`); otherwise it asks
+`hs.getSubclass()`, and
 if `InheritorNotFoundException` is raised it consults the configured
 `List<ExternalClassProvider>` (`setExternalClassProviders`). The injection map arrives as a
 method parameter and is used only within the call: `ClassSwitcherImpl` keeps no per-call state
@@ -372,10 +378,12 @@ defaults.
 - src/main/java/annotate4j/core/Loader.java - load contract
 - src/main/java/annotate4j/core/DumpBuilder.java - dump contract
 - src/main/java/annotate4j/core/Converter.java - representation conversion contract
-- src/main/java/annotate4j/core/exceptions/ConvertationException.java - conversion failure
+- src/main/java/annotate4j/core/exceptions/ConversionException.java - conversion failure
+  (extends the deprecated misspelled `ConvertationException`)
 - src/main/java/annotate4j/core/exceptions/UnsupportedGenericClassesException.java - unsupported converter generics
 - src/main/java/annotate4j/core/StructureDescriptor.java - user structure description
-- src/main/java/annotate4j/core/HasInheritor.java - dynamic subclass contract
+- src/main/java/annotate4j/core/HasSubclass.java - dynamic subclass contract
+  (`HasInheritor.java` is its deprecated predecessor, kept with default bridges)
 - src/main/java/annotate4j/core/bin/loader/GenericLoader.java - abstract loading primitives
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
 - src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision

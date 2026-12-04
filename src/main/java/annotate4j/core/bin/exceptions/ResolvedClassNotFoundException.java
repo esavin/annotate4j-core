@@ -28,7 +28,7 @@ public class ResolvedClassNotFoundException extends ResolveException {
      */
     @Override
     public String getMessage() {
-        return "Can not found switched class by key `" + getKey() + "`, class `"
+        return "Cannot find switched class by key `" + getKey() + "`, class `"
                 + getClassName() + "`";
     }
 }

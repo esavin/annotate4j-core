@@ -4,7 +4,7 @@
 
 `annotate4j.core.validation` verifies that a class hierarchy can be loaded/dumped by the
 reflection-based engine before any binary data is touched. Validation is read-only, recursive
-over field types and `HasInheritor` subclasses, and reports every problem as a subclass of
+over field types and `HasSubclass` subclasses, and reports every problem as a subclass of
 `ValidationException`.
 
 ## Architecture / Components
@@ -68,7 +68,8 @@ both key and value types are extracted and each is checked by
 anything else is validated recursively), for an array the
 component type; anything else is validated recursively. A class whose hierarchy has no
 `FieldOrder`-annotated field fails with `MissingOrderedFieldsException`. When the class directly
-implements `HasInheritor`, each class from `getInheritors()` is instantiated and checked with
+implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each class from
+`getSubclasses()` is instantiated and checked with
 `clazz.isInstance(obj)`, failing with `InheritanceException` if it is not in the hierarchy.
 
 ### DuplicateFieldOrderIndexValidator
@@ -93,7 +94,7 @@ own index set.
 ### OrderedFieldValidator
 **File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
 **Purpose:** visitor over every `FieldOrder`-annotated field; also follows nested field
-types and `HasInheritor.getInheritors()`. `List` is the only supported collection
+types and `HasSubclass.getSubclasses()`. `List` is the only supported collection
 container: a field whose type is a `Collection` but not a `List` is rejected with
 `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
 field's `ParameterizedType` by `getListElementType(Class clazz, Field field)` — a raw
@@ -156,7 +157,7 @@ This method is documented in the class Javadoc as the extension point for custom
   `inProgressClasses` set breaking infinite recursion over self-referencing classes; instance
   sets in `OrderedFieldValidator` / `DuplicateFieldOrderIndexValidator` do the same for the
   other traversals.
-- **Reflection-only, instantiate-to-inspect** — `HasInheritor` implementations are instantiated
+- **Reflection-only, instantiate-to-inspect** — `HasSubclass` implementations are instantiated
   to enumerate alternates, which is why validation requires accessible no-argument constructors
   (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).
 
