@@ -68,9 +68,13 @@ JavaBean getters (`ReflectionHelper.getGetter(instance.getClass(), f)`), so a pu
 required for every ordered field.
 
 Cloning (`OutputStreamBuilder.clone()`) returns a new builder over the same `DataOutput`, which
-is how nesting reuses one output stream. Note that the exception objects created in
-`dump(Object)` for caught `IOException`/`NoSuchMethodException` cases are constructed but not
-thrown.
+is how nesting reuses one output stream.
+
+Error handling: `dump(Object)` never swallows a write failure. Every `IOException` (from the
+stream or from `writeNumber()`), every `NoSuchMethodException`/`IllegalAccessException` from the
+getter lookup and every `InvocationTargetException` thrown by a getter is rethrown as
+`FieldWriteException` with the original exception as its cause, so a failed dump always aborts
+with an exception instead of producing a silently truncated stream.
 
 `FieldPrefix.skipIfFieldNull()` and `FieldPostfix.skipIfFieldNull()` are declared on the
 annotations, but `writePrefix`/`writePostfix` only emit `value()` — the skip flag is not

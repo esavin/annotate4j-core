@@ -44,7 +44,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 return;
             }
         } catch (IOException e) {
-            new FieldWriteException("Can not write variable of class " + instance.getClass().getName(), e);
+            throw new FieldWriteException("Can not write variable of class " + instance.getClass().getName(), e);
         }
         Field[] fields = FieldsBuilder.buildFields(instance, new Object());
         for (int i = 0; i < fields.length; i++) {
@@ -52,13 +52,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             try {
                 writeField(f);
             } catch (NoSuchMethodException e) {
-                new FieldWriteException("Can not found getter for " + f.getName() + " in class " + instance.getClass().getName());
+                throw new FieldWriteException("Can not found getter for " + f.getName() + " in class " + instance.getClass().getName(), e);
             } catch (IllegalAccessException e) {
-                new FieldWriteException("Wrong access flag for getter of " + f.getName() + " field in class " + instance.getClass().getName());
+                throw new FieldWriteException("Wrong access flag for getter of " + f.getName() + " field in class " + instance.getClass().getName(), e);
             } catch (InvocationTargetException e) {
-                new FieldWriteException(e);
+                throw new FieldWriteException("Getter of " + f.getName() + " in class " + instance.getClass().getName() + " threw an exception", e);
             } catch (IOException e) {
-                new FieldWriteException("Can not write field " + f.getName() + " of class " + instance.getClass().getName(), e);
+                throw new FieldWriteException("Can not write field " + f.getName() + " of class " + instance.getClass().getName(), e);
             }
         }
     }
