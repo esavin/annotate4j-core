@@ -16,6 +16,7 @@ import java.io.DataOutput;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -46,6 +47,15 @@ import java.util.Map;
  * <p>A field annotated with {@link SkipBytes} is preceded by the configured number of zero
  * bytes (the literal {@code value()}, or the counter field's value), mirroring the loader's
  * skip.
+ *
+ * <p>Arrays of objects (annotated structure classes or boxed numbers) are written element
+ * by element through the same mechanism as {@code List} elements, mirroring the loader's
+ * {@code readArray} / {@code readContainerEntry} path. Two array shapes have no stream
+ * representation and are rejected with {@link FieldWriteException} instead of being
+ * silently written as zero bytes: arrays of {@code boolean}/{@code char}/{@code float}/
+ * {@code double} (the loader reads only byte/short/int/long numbers, strings and nested
+ * class instances) and arrays as container elements, i.e. nested arrays such as
+ * {@code Item[][]} or {@code List<Item[]>} (the loader can not instantiate array classes).
  *
  * <p>Known remaining asymmetries (documented, not bugs): {@code FieldPrefix} /
  * {@code FieldPostfix} bytes are written here but ignored by the loader, so prefixed fields
@@ -384,15 +394,25 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     /**
-     * Writes one container element (a list element or a map key/value) the way the loader
-     * reads it back: a {@code String} element as ISO-8859-1 bytes plus the null terminator
-     * ({@code readContainerEntry} always reads string entries null-terminated), any other
-     * element through a cloned builder. Null elements are skipped silently - they can not
-     * be represented in the stream (documented issue-10 behavior).
+     * Writes one container element (a list element, a map key/value or an object-array
+     * element) the way the loader reads it back: a {@code String} element as ISO-8859-1
+     * bytes plus the null terminator ({@code readContainerEntry} always reads string
+     * entries null-terminated), any other element through a cloned builder. Null elements
+     * are skipped silently - they can not be represented in the stream (documented issue-10
+     * behavior). An array element is rejected with {@link FieldWriteException}: the loader
+     * reads container entries through {@code readClassInstance}, which can not instantiate
+     * array classes, so writing nothing would silently desynchronize the stream.
      */
     private void writeContainerElement(Field f, Object obj) throws IOException, FieldWriteException {
         if (obj == null) {
             return;
+        }
+        if (obj.getClass().isArray()) {
+            // the loader reads container entries through readClassInstance, which can not
+            // instantiate array classes - reject loudly instead of writing nothing
+            throw new FieldWriteException("Can not write array element of type " + obj.getClass().getName()
+                    + " for field " + f.getName() + " of class " + instance.getClass().getName()
+                    + ": nested arrays are not supported");
         }
         writePrefix(f, false);
         if (obj instanceof String) {
@@ -429,7 +449,39 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (type.equals(String.class)) {
             return writeStringArray(f);
         }
-        return false;
+        if (type.isPrimitive()) {
+            // boolean/char/float/double arrays have no stream representation: the loader
+            // reads only byte/short/int/long numbers, strings and nested class instances,
+            // so reject loudly instead of silently writing nothing
+            throw new FieldWriteException("Can not write field " + f.getName() + ", type: "
+                    + f.getType().getName() + " of class " + instance.getClass().getName()
+                    + ": arrays of " + type.getName() + " are not supported");
+        }
+        return writeObjectArray(f);
+    }
+
+    /**
+     * Writes an array of objects (annotated structure classes or boxed numbers) element by
+     * element through {@link #writeContainerElement}, the same per-element mechanism
+     * {@code writeList} uses, mirroring the loader's {@code readArray} /
+     * {@code readContainerEntry} path, which reads every non-primitive, non-{@code String}
+     * element as a nested class instance. {@code @LittleEndian} does not apply: container
+     * elements are written through a cloned builder without the field context, exactly like
+     * list elements. A null array writes nothing (the same as a null list); null elements
+     * are skipped silently, the documented container behavior.
+     */
+    private boolean writeObjectArray(Field f) throws NoSuchMethodException,
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Object array = m.invoke(instance);
+        if (array == null) {
+            return true;
+        }
+        int length = Array.getLength(array);
+        for (int i = 0; i < length; i++) {
+            writeContainerElement(f, Array.get(array, i));
+        }
+        return true;
     }
 
     private boolean writeStringArray(Field f) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, IOException {

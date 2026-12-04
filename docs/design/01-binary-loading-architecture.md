@@ -210,7 +210,8 @@ validator rejects such structures up front with `MissingContainerSizeException`)
 collecting elements into a growable buffer that is converted to the array type afterwards, so
 until-EOF reading works uniformly for arrays, lists and maps. A `String[]` array is read
 element by element through `readContainerEntry` (each element null-terminated), exactly like
-the elements of a `List<String>`.
+the elements of a `List<String>`; an array of a nested annotated class is read through the
+same `readContainerEntry`, which falls through to `readClassInstance` for each element.
 
 End-of-stream semantics (issue 14): `InputStreamLoader` wraps the input stream in a
 `CountingInputStream` (src/main/java/annotate4j/core/bin/loader/CountingInputStream.java) that
@@ -373,10 +374,16 @@ defaults.
   supported field type. The dumper therefore writes the terminator the loader expects
   (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`
   for container string elements, which `readContainerEntry` reads null-terminated), supports
-  `Map` (key/value written like list elements) and `long[]`, and mirrors `SkipBytes` by
+  `Map` (key/value written like list elements), `long[]` and arrays of nested annotated
+  classes (each element written like a list element, mirroring `readContainerEntry` /
+  `readClassInstance`), and mirrors `SkipBytes` by
   writing the configured number of zero bytes before the field. Null list elements and map
   entries with a null key or value can not be represented in the stream and are skipped
-  silently (documented on `OutputStreamBuilder`). Two divergences remain by design:
+  silently (documented on `OutputStreamBuilder`). Array shapes with no stream
+  representation — `boolean`/`char`/`float`/`double` arrays and arrays as container
+  elements (nested arrays, which `readClassInstance` can not instantiate) — are rejected
+  by the dumper with a `FieldWriteException` instead of being silently written as zero
+  bytes. Two divergences remain by design:
   `FieldPrefix`/`FieldPostfix` are dump-only, and `@LittleEndian` on array fields is honored
   by the dumper but ignored by the loader, which always reads arrays big-endian.
 

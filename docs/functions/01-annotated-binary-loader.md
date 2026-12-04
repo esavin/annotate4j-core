@@ -14,8 +14,10 @@ injects the values through the JavaBean setters.
   (`FieldOrder.index()`), because reflection does not define field order.
 - Scalar types `byte`, `short`, `int`, `long` (and their boxed forms) read from a `DataInput`.
 - Big-endian by default; a field annotated with `LittleEndian` is read reversed.
-- Arrays of `byte`/`short`/`int`/`long` (always read big-endian) and `String[]` arrays
-  (each element read as a null-terminated string, mirroring the dumper), and `List<T>`
+- Arrays of `byte`/`short`/`int`/`long` (always read big-endian), `String[]` arrays
+  (each element read as a null-terminated string, mirroring the dumper) and arrays of
+  nested annotated classes (each element read as a nested class instance, mirroring the
+  dumper), and `List<T>`
   containers, whose size comes from
   the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
   `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or

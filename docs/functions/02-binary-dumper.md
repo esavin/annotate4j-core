@@ -24,6 +24,13 @@ structure read with the loader can be written back in the same layout.
   otherwise; a `ContainerSize` string field is written as-is, without a terminator.
 - Arrays of `byte`, `int`, `short`, `long` and `String` are written element by element;
   `String` array elements are null-terminated.
+- Arrays of objects (annotated structure classes or boxed numbers) are written element by
+  element through the same mechanism as `List` elements, mirroring the loader's
+  `readArray`/`readContainerEntry` path. Two array shapes have no stream representation and
+  are rejected with `FieldWriteException` instead of being silently written as zero bytes:
+  arrays of `boolean`/`char`/`float`/`double`, and arrays as container elements (nested
+  arrays such as `Item[][]` or `List<Item[]>` — the loader can not instantiate array
+  classes).
 - `List` elements are written recursively; `String` elements directly (as ISO-8859-1 bytes plus
   the `0` terminator, because the loader reads string entries as null-terminated), other
   elements through a cloned `OutputStreamBuilder`. Null list elements can not be represented
@@ -92,7 +99,13 @@ format is byte-oriented, one byte per char.
 `writeList(Field f)` uses for elements; a null list element is skipped silently, and a map
 entry with a null key or value is skipped as a whole (the loader has no null concept for
 container entries, so a skipped null can not desynchronize the pairs). `writeArray` covers
-`byte[]`, `int[]`, `short[]`, `long[]` (`writeLongArray`) and `String[]`.
+`byte[]`, `int[]`, `short[]`, `long[]` (`writeLongArray`) and `String[]`; every other
+non-primitive component type goes to `writeObjectArray`, which writes each element through
+`writeContainerElement` exactly like a list element, so arrays of nested annotated classes
+round-trip (previously such a field fell through to `writeClassInstance`, which found no
+ordered fields on the array class and silently wrote zero bytes). Unsupported primitive
+components (`boolean`/`char`/`float`/`double`) and array elements that are themselves
+arrays raise `FieldWriteException` — loud rejection instead of a silent zero-byte write.
 
 `SkipBytes` is honored on dump: `writeSkipBytes(Field f)` resolves the annotation exactly
 like the loader (non-zero `value()` wins, otherwise the getter named by `fieldName()`,
@@ -100,8 +113,8 @@ with the same unsigned-byte reinterpretation of a negative counter) and writes t
 zero bytes before the field value, so a padded field round-trips.
 
 Round-trip symmetry and remaining asymmetries: with the encoding, terminator, `Map`,
-`long[]` and `SkipBytes` support above, `load(dump(x))` reproduces `x` for all supported
-field types (see `src/test/java/annotate4j/core/tests/roundtrip/`). Two divergences remain
+`long[]`, object-array and `SkipBytes` support above, `load(dump(x))` reproduces `x` for
+all supported field types (see `src/test/java/annotate4j/core/tests/roundtrip/`). Two divergences remain
 by design: `FieldPrefix`/`FieldPostfix` bytes are written but ignored by the loader, so
 prefixed/postfixed fields do not round-trip; and `@LittleEndian` on array fields is honored
 by the dumper element-wise but ignored by the loader, which always reads arrays big-endian.
