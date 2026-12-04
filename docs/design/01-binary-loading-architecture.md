@@ -60,8 +60,8 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
 - `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — literal bytes
   around a dumped string/container (dump-only metadata: the loader never reads them).
 
-Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Class, Field, Class)`, which
-only inspects the field itself (the setter lookup is commented out), so field-level placement is
+Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Field, Class)`, which
+only inspects the field itself, so field-level placement is
 what matters.
 
 ### Field ordering
@@ -149,8 +149,8 @@ if (skipBytes > 0) {
 `false` so the caller falls through to `readClassInstance`. `readString` supports three encodings,
 selected with two `AnnotationHelper.getAnnotationOrNull` lookups:
 ```java
-StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
-ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+StringTerminator t = AnnotationHelper.getAnnotationOrNull(f, StringTerminator.class);
+ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
 ```
 The local is deliberately not named `cs`: that name would shadow the `ClassSwitcher cs` field
 `GenericLoader` itself declares — the collision that caused the original `readString` bug.
@@ -249,9 +249,9 @@ subtrees, and concurrent loads no longer race on one shared map.
 `Inject` is declared `@Repeatable(InjectContainer.class)`, so a field can carry several
 injection declarations. `InputStreamLoader.load()` resolves them per field by collecting a
 `List<Inject>`: a lone `@Inject` is found with
-`AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, Inject.class)`, and a repeated set
+`AnnotationHelper.getAnnotationOrNull(f, Inject.class)`, and a repeated set
 is expanded from the container obtained with
-`AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, InjectContainer.class)` via
+`AnnotationHelper.getAnnotationOrNull(f, InjectContainer.class)` via
 `injects.addAll(Arrays.asList(injectContainer.value()))`.
 Every collected `Inject` is then resolved the same way: `load()` looks the value up in
 `injectedVariable`, then falls back to the getter of `inject.fieldName()`, throws
@@ -284,8 +284,9 @@ defaults.
 - `readNumber` returns `null` for field types it does not handle (numeric `long`/`int`/`short`/
   `byte` and their wrappers are read); callers treat `null` as "not a number" and fall through to
   container/nested-object reading. `NotSupportedTypeException`
-  (src/main/java/annotate4j/core/bin/exceptions/NotSupportedTypeException.java) is no longer
-  raised by `readNumber` at this commit, although `InputStreamLoader.readField` still catches it.
+  (src/main/java/annotate4j/core/bin/exceptions/NotSupportedTypeException.java) is never raised:
+  the dead `catch` for it in `InputStreamLoader.readField` was removed as unreachable (issue 19),
+  and the class remains only as part of the public exceptions package.
 - `ResolveException`, `ResolvedClassNotFoundException`, `OrderNotSpecifiedException`,
   `AnnotationNotSpecifiedException`, `WrongContainerSizeFieldException`,
   `WrongContainerSizeFieldTypeException`, `UnspecifiedContainerSizeException` and `CastException`

@@ -228,8 +228,8 @@ specific match; a key with no matching setter — a target class is not required
 setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
 naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13).
 
-Only field-level annotations are read in this commit: `AnnotationHelper.getAnnotationOrNull`
-contains the method-level lookup commented out, so annotating setters/getters has no effect.
+Only field-level annotations are read: `AnnotationHelper.getAnnotationOrNull(Field, Class)`
+inspects the field itself, so annotating setters/getters has no effect.
 The grammar-oriented annotations (`Terminal`, `NonterminalCount`, `EnumCount`,
 `GrammarSwitch`, `SwitchSuite`, `OneOf`) previously declared in
 `src/main/java/annotate4j/core/annotation/` no longer exist in the code base. The

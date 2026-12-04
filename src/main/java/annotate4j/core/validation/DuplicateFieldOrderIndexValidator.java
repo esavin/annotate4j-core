@@ -61,7 +61,7 @@ public class DuplicateFieldOrderIndexValidator implements Validator {
         }
         Field[] fields = clazz.getDeclaredFields();
         for (Field field : fields) {
-            FieldOrder order = AnnotationHelper.getAnnotationOrNull(clazz, field, FieldOrder.class);
+            FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
             if (order != null) {
                 if (set.contains(order.index())) {
                     throw new DuplicateFieldOrderIndexException(clazz.getName(), field.getName(), order.index());

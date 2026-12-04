@@ -261,10 +261,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      */
     private void writeStringValue(Field f, String s) throws IOException {
         out.write(s.getBytes(StandardCharsets.ISO_8859_1));
-        StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
+        StringTerminator t = AnnotationHelper.getAnnotationOrNull(f, StringTerminator.class);
         if (t != null) {
             out.writeByte(t.value());
-        } else if (AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class) == null) {
+        } else if (AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class) == null) {
             out.writeByte(0);
         }
     }
@@ -282,7 +282,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private int getSkipBytes(Field f) throws FieldWriteException {
-        SkipBytes sb = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, SkipBytes.class);
+        SkipBytes sb = AnnotationHelper.getAnnotationOrNull(f, SkipBytes.class);
         if (sb == null) {
             return 0;
         }
@@ -323,14 +323,14 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private void writePrefix(Field f, boolean fieldIsNull) throws IOException {
-        FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPrefix.class);
+        FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(f, FieldPrefix.class);
         if (prefix != null && !(fieldIsNull && prefix.skipIfFieldNull())) {
             out.write(prefix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
     }
 
     private void writePostfix(Field f, boolean fieldIsNull) throws IOException {
-        FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, FieldPostfix.class);
+        FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(f, FieldPostfix.class);
         if (postfix != null && !(fieldIsNull && postfix.skipIfFieldNull())) {
             out.write(postfix.value().getBytes(StandardCharsets.ISO_8859_1));
         }

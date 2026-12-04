@@ -85,12 +85,13 @@ public class ReflectionHelper {
 
             field = c.getDeclaredField(fieldName);
         } catch (NoSuchFieldException e) {
-            //skip it
+            // the field is not declared in this class: walk up the superclass chain below
         }
-        if (field == null && !c.getName().equals("java.lang.Object")) {
+        if (field == null) {
+            if (Object.class.equals(c)) {
+                throw new OrderNotSpecifiedException(fieldName, c.getName());
+            }
             return getOrder(c.getSuperclass(), fieldName);
-        } else if (c.getName().equals("java.lang.Object")) {
-            throw new OrderNotSpecifiedException(fieldName, c.getName());
         }
 
         try {

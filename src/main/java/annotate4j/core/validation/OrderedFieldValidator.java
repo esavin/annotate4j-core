@@ -53,7 +53,7 @@ public class OrderedFieldValidator implements Validator {
         }
         Field[] fields = clazz.getDeclaredFields();
         for (Field field : fields) {
-            FieldOrder order = AnnotationHelper.getAnnotationOrNull(clazz, field, FieldOrder.class);
+            FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
             if (order != null) {
                 internalValidate(clazz, field);
             }

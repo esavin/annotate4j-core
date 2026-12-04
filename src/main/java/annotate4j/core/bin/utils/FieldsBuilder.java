@@ -82,7 +82,8 @@ public class FieldsBuilder {
                             + "' in class " + f.getDeclaringClass().getName());
                 }
             } catch (OrderNotSpecifiedException e) {
-                //skip it. does not working with this field
+                // no @FieldOrder on this field: it is not an ordered field, so the loader
+                // does not read it
             }
         }
         Field[] fields = new Field[m.size()];

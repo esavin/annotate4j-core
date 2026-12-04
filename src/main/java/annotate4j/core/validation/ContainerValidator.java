@@ -24,7 +24,7 @@ public class ContainerValidator extends FieldValidator {
 
     @Override
     public void validate(Class clazz) throws ValidationException {
-        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(clazz, field, ContainerSize.class);
+        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(field, ContainerSize.class);
         if (cs == null) {
             // a container field (List/Map/array) without @ContainerSize is a configuration
             // error (issue 14): the number of elements is unknown, so the structure is not

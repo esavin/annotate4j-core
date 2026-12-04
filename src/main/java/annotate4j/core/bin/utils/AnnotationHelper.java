@@ -27,7 +27,7 @@ public class AnnotationHelper {
         if (annotation != null) {
             return annotation;
         }
-        if (c.getName().equals("java.lang.Object")) {
+        if (Object.class.equals(c)) {
             return null;
         }
         return getClassAnnotationOrNull(c.getSuperclass(), annotationClass);
@@ -35,28 +35,20 @@ public class AnnotationHelper {
     }
 
     public static <T extends Annotation> T getAnnotation(Class<?> c, Field field, Class<T> annotationClass) throws AnnotationNotSpecifiedException {
-        T t = getAnnotationOrNull(c, field, annotationClass);
+        T t = getAnnotationOrNull(field, annotationClass);
         if (t == null) {
             throw new AnnotationNotSpecifiedException(annotationClass.getName(), field.getName(), c.getName());
         }
         return t;
     }
 
-    public static <T extends Annotation> T getAnnotationOrNull(Class<?> c, Field field, Class<T> annotationClass) {
-        T t;
-        // COMMENT: the current implementation does not work with annotated methods
-        /*try {
-            Method setter = ReflectionHelper.getSetter(c, field.getName(), field.getType());
-            t = setter.getAnnotation(annotationClass);
-            if (t != null) {
-                return t;
-            }
-        } catch (NoSuchMethodException e1) {
-            //skip it
-        }*/
-
-        t = field.getAnnotation(annotationClass);
-        return t;
+    /**
+     * Returns the annotation of type {@code annotationClass} declared on {@code field}
+     * itself, or {@code null}. Only field-level annotations are inspected: annotating
+     * setters/getters has no effect.
+     */
+    public static <T extends Annotation> T getAnnotationOrNull(Field field, Class<T> annotationClass) {
+        return field.getAnnotation(annotationClass);
     }
 
 }

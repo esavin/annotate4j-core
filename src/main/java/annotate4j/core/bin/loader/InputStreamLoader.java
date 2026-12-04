@@ -4,7 +4,6 @@ import annotate4j.core.bin.annotation.Inject;
 import annotate4j.core.bin.annotation.InjectContainer;
 import annotate4j.core.bin.annotation.LittleEndian;
 import annotate4j.core.bin.exceptions.FieldReadException;
-import annotate4j.core.bin.exceptions.NotSupportedTypeException;
 import annotate4j.core.bin.exceptions.ResolveException;
 import annotate4j.core.bin.utils.*;
 
@@ -87,7 +86,6 @@ public class InputStreamLoader extends GenericLoader {
                         throw new FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found");
                     }
                 }
-            } catch (NotSupportedTypeException e) {//skip it
             } catch (IllegalAccessException | InvocationTargetException e) {
                 throw new FieldReadException("Can not invoke method " + m.getName(), e);
             }
@@ -95,10 +93,9 @@ public class InputStreamLoader extends GenericLoader {
                 b = readContainer(f);
             }
             if (!b) {
-                b = readClassInstance(f);
-            }
-            if (!b) {
-                throw new FieldReadException("Can not read " + fieldType.getName());
+                // neither a number nor a container: the field type is a nested annotated
+                // structure — readClassInstance fills it or throws FieldReadException
+                readClassInstance(f);
             }
         } catch (IOException e) {
             throw new FieldReadException("Can not read " + fieldType.getName() + " from DataInput", e);
@@ -118,8 +115,8 @@ public class InputStreamLoader extends GenericLoader {
             isNeedInjection = false;
             List<Inject> injects = new ArrayList<>();
 
-            Inject singleInject = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, Inject.class);
-            InjectContainer injectContainer = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, InjectContainer.class);
+            Inject singleInject = AnnotationHelper.getAnnotationOrNull(f, Inject.class);
+            InjectContainer injectContainer = AnnotationHelper.getAnnotationOrNull(f, InjectContainer.class);
             if (singleInject != null){
                 injects.add(singleInject);
             }

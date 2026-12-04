@@ -83,9 +83,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
 
     private boolean readString(Field f) throws
             FieldReadException, IOException {
-        StringTerminator t = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, StringTerminator.class);
+        StringTerminator t = AnnotationHelper.getAnnotationOrNull(f, StringTerminator.class);
         // named containerSize, not cs: a local 'cs' would shadow the ClassSwitcher cs field
-        ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+        ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
 
         String result;
         if (t != null) {
@@ -277,7 +277,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected long getContainerSize(Field f) throws
             FieldReadException {
 
-        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
         if (cs == null) {
             throw new FieldReadException("Container field " + f.getName() + " in class "
                     + instance.getClass().getName() + " has no @ContainerSize annotation:"
@@ -439,6 +439,13 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
 
+    /**
+     * Reads one numeric value of type {@code fieldType} ({@code long}/{@code int}/
+     * {@code short}/{@code byte} and their wrappers, byte-reversed when
+     * {@code bigEndian} is false). Returns {@code null} when {@code fieldType} is not a
+     * numeric type — that is not an error: the caller falls through to container and
+     * nested-structure reading.
+     */
     Number readNumber(Class fieldType, boolean bigEndian) throws FieldReadException {
         try {
             if (fieldType.equals(long.class) || fieldType.equals(Long.class)) {
