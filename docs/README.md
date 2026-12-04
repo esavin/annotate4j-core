@@ -14,8 +14,8 @@ classes: a compact set of format-independent annotations describes the layout, a
 generic loader reads such annotated structures from a stream into Java objects.
 
 Build: Maven, single jar module — `pom.xml` declares `groupId` `annotate4j`, `artifactId`
-`annotate4j-core`, `version` `1.0`, Java source/target `21` (`maven.compiler.source` /
-`maven.compiler.target`), TestNG `7.9.0` (test scope).
+`annotate4j-core`, `version` `1.0`, Java release `21` (`maven.compiler.release`),
+TestNG `7.9.0` (test scope); `maven-surefire-plugin` is pinned to `3.2.5`.
 Tests live under `src/test/java`.
 
 Java packages (all under the `annotate4j.core` root package):
