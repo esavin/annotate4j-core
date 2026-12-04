@@ -43,7 +43,11 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
 - `FieldOrder` (`int index()`, `@Target(FIELD)`) — position of the field in the byte stream.
 - `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order (on dump also
   applied element-wise to `short[]` and `int[]` fields).
-- `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`).
+- `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`,
+  `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count),
+  `fieldName()` (a counter field), or `untilEof() = true` (read until the end of the
+  stream, issue 14); a container field without the annotation is rejected by the validator
+  (`MissingContainerSizeException`) and fails fast at load time.
 - `StringTerminator` (`byte value()`, default `0`, `@Target({ElementType.FIELD})`,
   `@Retention(RetentionPolicy.RUNTIME)`) — the byte that ends a `String` field value.
 - `SkipBytes` (`String fieldName()`, `int value()`, `@Target({ElementType.FIELD})`,
@@ -153,9 +157,11 @@ The local is deliberately not named `cs`: that name would shadow the `ClassSwitc
 With `StringTerminator` present the value is read until `t.value()` is seen by
 `readNullTerminatedString(byte terminator)` — a loop on `in.readUnsignedByte()` that decodes the
 bytes as ISO-8859-1. Otherwise `ContainerSize` selects a fixed-size read:
-`new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`. With neither
+`new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`;
+`ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a
+string value needs a terminator or a fixed size, issue 14). With neither
 annotation the field defaults to a null-terminated string, terminator `0`; `getContainerSize`
-is not called in that branch, so its `Long.MAX_VALUE` fallback is unreachable from `readString`.
+is not called in that branch.
 When both annotations are present the terminator branch wins. The terminated branches wrap
 `EOFException` in `FieldReadException`; the fixed-size branch propagates the raw `IOException`
 from `readByteArray`.
@@ -167,9 +173,12 @@ otherwise allocates `new HashMap()` and stores it with a setter resolved as
 up by the field's declared type. Pairs are read with
 `readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)`, i.e. with a `null`
 `Field`, which is why `readContainerEntry` guards the `LittleEndian` test with `f != null` and why
-map keys/values are always big-endian. On `EOFException` with `Long.MAX_VALUE == containerSize`
-the in-flight key (and, when available, the value read or the partial instance carried by the
-`FieldReadException`) is put into the map instead of propagating the failure. `readList` follows
+map keys/values are always big-endian. One pair is one element for the end-of-stream boundary
+check: for an until-EOF map an `EOFException` before the key of the next pair terminates the map
+normally, while an end of stream after the pair has started (a complete key without its value,
+or a cut-off key) fails the load with a truncated-stream `FieldReadException` (issue 14 —
+previously the in-flight key was silently put into the map with whatever value or partial
+instance was available). `readList` follows
 the same shape: fill the list returned by the getter, and only call the setter when the loader
 created the list itself.
 
@@ -182,10 +191,29 @@ Container and skip counts resolved from a counter field (`ContainerSize.fieldNam
 form of an unsigned byte counter and reinterpret it with `& 0xFF` (so a byte counter holding
 the unsigned value 200, read as -56, yields 200); `getContainerSize` applies
 `ContainerSize.corrector()` only after this reinterpretation of the raw value and raises
-`FieldReadException("Negative container size ...")` for a negative total,
-and `readArray` rejects a size greater than `Integer.MAX_VALUE` — including the
-`Long.MAX_VALUE` fallback used when the field has no `@ContainerSize` — with a
-`FieldReadException` before any array is allocated.
+`FieldReadException("Negative container size ...")` for a negative total.
+`getContainerSize` returns `Long.MAX_VALUE` only as the explicit until-EOF marker
+(`@ContainerSize(untilEof = true)`); a container field without the annotation fails fast with
+a `FieldReadException` naming the field and the annotation alternatives (issue 14 — the
+validator rejects such structures up front with `MissingContainerSizeException`).
+`readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
+`FieldReadException` before any array is allocated, and handles the until-EOF marker by
+collecting elements into a growable buffer that is converted to the array type afterwards, so
+until-EOF reading works uniformly for arrays, lists and maps.
+
+End-of-stream semantics (issue 14): `InputStreamLoader` wraps the input stream in a
+`CountingInputStream` (src/main/java/annotate4j/core/bin/loader/CountingInputStream.java) that
+counts every byte read or skipped; all loaders cloned from one root share the wrapper, so
+`GenericLoader.streamPosition()` is exact for nested structures and container elements. The
+container read loops record the position before each element; when an element read fails with
+an `EOFException` in the cause chain (`isEndOfStream`), an unchanged position means the end of
+stream is exactly at the element boundary — the normal termination of an until-EOF container —
+while an advanced position means the element is truncated and the load fails with
+`FieldReadException("Truncated stream: ...")` naming the container field
+(`isTruncatedElement` / `truncatedStreamException`, both protected so format loaders such as
+`EntrySizeSupportLoader` in annotate4j-classfile can mirror the behaviour). Over a raw
+`DataInput` without byte counting the partial-instance marker is the fallback truncation
+evidence. A sized container never treats end of stream as normal termination.
 
 ### Class switching
 **File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
@@ -245,8 +273,14 @@ defaults.
 
 ### Error handling
 - `FieldReadException` (src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java)
-  carries an optional `partialCreatedInstance` (getter/setter) used by `readList` and `readMap`
-  when the last record of a container is truncated by `EOFException`.
+  carries an optional `partialCreatedInstance` (getter/setter). `InputStreamLoader.load()` sets
+  it when the stream ends while a top-level structure is partially read — at least one field
+  read (`i > 0`), or an inheritor load after a `ClassSwitcher` switch (`parent != null`): the
+  parent fields were read before the switch, so an end of stream on the very first inheritor
+  field is still a truncated record (this covers the case the removed `new Object()` parent
+  sentinel and its TODO comment were about, issue 14). Container reads use the marker (or the
+  exact byte position) to tell a truncated element from the normal end of an until-EOF
+  container; a truncated element fails the load instead of being silently added.
 - `readNumber` returns `null` for field types it does not handle (numeric `long`/`int`/`short`/
   `byte` and their wrappers are read); callers treat `null` as "not a number" and fall through to
   container/nested-object reading. `NotSupportedTypeException`
@@ -274,7 +308,9 @@ defaults.
   position, one switch context and one memoisation scope per load tree — while
   `injectedVariable` is copied (`new HashMap<>(injectedVariable)`, issue 13) so injections added
   by a child stay local to its subtree, and `parent` is
-  reset to a plain `Object` marker so the clone's field walk covers the whole hierarchy of the
+  reset to `null` (no parent — issue 14 replaced the `new Object()` marker with an explicit
+  null, and `FieldsBuilder.buildFields` treats a null parent as "include the whole hierarchy")
+  so the clone's field walk covers the whole hierarchy of the
   new instance (the caller re-sets it when a class switch must truncate the walk).
 - **Per-instance loader caches instead of static ones** — `methodsByField` and
   `skipBytesForField` live exactly as long as one loader (one load tree). A static cache was a
@@ -308,6 +344,17 @@ defaults.
   the platform default charset and never `DataOutput.writeBytes`), so the byte layout of a
   string does not depend on the OS or locale; characters above U+00FF have no ISO-8859-1
   representation and are replaced on write.
+- **Explicit end-of-stream semantics instead of a magic size (issue 14)** — "read until the
+  end of the stream" is declared with `@ContainerSize(untilEof = true)` and works uniformly
+  for `List`, `Map` and arrays; a container field without `@ContainerSize` is a configuration
+  error (validator rejection plus a fail-fast `FieldReadException`), not a silent
+  `Long.MAX_VALUE` fallback. An end of stream exactly between two elements terminates an
+  until-EOF container normally, while an end of stream in the middle of an element is a
+  truncated stream and fails the load — a truncated file can no longer be silently accepted
+  with a partial last element. The boundary decision uses exact byte positions from the shared
+  `CountingInputStream`, so even a scalar element cut in half is detected; the
+  partial-instance marker remains only as the fallback for loaders over a raw `DataInput` and
+  as the carrier of a partially read top-level structure.
 - **Loader ↔ dumper symmetry (issue 10)** — `load(dump(x))` must reproduce `x` for every
   supported field type. The dumper therefore writes the terminator the loader expects
   (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`
@@ -330,6 +377,7 @@ defaults.
 - src/main/java/annotate4j/core/HasInheritor.java - dynamic subclass contract
 - src/main/java/annotate4j/core/bin/loader/GenericLoader.java - abstract loading primitives
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
+- src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy

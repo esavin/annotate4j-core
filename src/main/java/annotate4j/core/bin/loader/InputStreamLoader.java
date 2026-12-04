@@ -34,14 +34,17 @@ public class InputStreamLoader extends GenericLoader {
      * @throws NullPointerException if {@code is} or {@code instance} is {@code null}
      */
     public InputStreamLoader(InputStream is, Object instance) {
-        this.parent = new Object();
-        this.in = new DataInputStream(Objects.requireNonNull(is, "input stream must not be null"));
+        // the counting wrapper lets the loader tell an end of stream exactly at an element
+        // boundary from one in the middle of an element (truncated stream, issue 14)
+        CountingInputStream countingIn = new CountingInputStream(
+                Objects.requireNonNull(is, "input stream must not be null"));
+        this.countingStream = countingIn;
+        this.in = new DataInputStream(countingIn);
         this.instance = Objects.requireNonNull(instance, "structure instance must not be null");
     }
 
     InputStreamLoader(DataInput in, Map<String, Object> injectedVariable) {
         this.in = in;
-        this.parent = new Object();
         this.injectedVariable = injectedVariable;
     }
 
@@ -153,11 +156,18 @@ public class InputStreamLoader extends GenericLoader {
             try {
                 readField(f);
             } catch (FieldReadException fre){
-                if (fre.getCause() instanceof EOFException){
-                    if (i > 0 || !parent.getClass().equals(Object.class)) { // TODO: it seems additiona checks should be performed
-                        // there for some specific cases (when this exception happens on the first field in the subclass after the switch on ClassSwitcher)
-                        // do not want to implement it now
-                        //log.warning("partial instance created for the last record in the file");
+                if (isEndOfStream(fre)){
+                    // An end of stream while reading a top-level field leaves a partially
+                    // created instance when the record was genuinely started: at least one
+                    // field was already read (i > 0), or this load continues an inheritor
+                    // selected by the ClassSwitcher (parent != null — the parent fields were
+                    // read before the switch, so an EOF on the very first field of the
+                    // inheritor is still a truncated record, not an empty one). Only an EOF
+                    // before the very first field of a top-level structure leaves no partial
+                    // instance: nothing was read. Container reads use this marker (or the
+                    // exact byte position) to tell a truncated element from the normal end
+                    // of an until-EOF container (issue 14).
+                    if (i > 0 || parent != null) {
                         fre.setPartialCreatedInstance(instance);
                     }
                 }

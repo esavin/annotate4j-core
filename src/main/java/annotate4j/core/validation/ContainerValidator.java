@@ -9,6 +9,8 @@ import annotate4j.core.validation.exceptions.*;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -24,6 +26,22 @@ public class ContainerValidator extends FieldValidator {
     public void validate(Class clazz) throws ValidationException {
         ContainerSize cs = AnnotationHelper.getAnnotationOrNull(clazz, field, ContainerSize.class);
         if (cs == null) {
+            // a container field (List/Map/array) without @ContainerSize is a configuration
+            // error (issue 14): the number of elements is unknown, so the structure is not
+            // loadable — declare a fixed size, a counter field, or untilEof = true
+            if (isContainer(field.getType())) {
+                throw new MissingContainerSizeException(clazz, field);
+            }
+            return;
+        }
+        if (cs.untilEof()) {
+            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
+                throw new AmbiguousUntilEofException(clazz, field, cs);
+            }
+            if (!isContainer(field.getType())) {
+                // until-EOF reading applies to List/Map/array containers only
+                throw new UnsupportedTypeException(clazz.getName(), field.getName(), field.getType().getName());
+            }
             return;
         }
         if (cs.value() > 0 && !cs.fieldName().isEmpty()) {
@@ -71,5 +89,9 @@ public class ContainerValidator extends FieldValidator {
                 || type.equals(short.class))) {
             throw new WrongContainerSizeTypeException(clazz, field, fieldName, type.getName());
         }
+    }
+
+    private static boolean isContainer(Class type) {
+        return type.isArray() || List.class.isAssignableFrom(type) || Map.class.isAssignableFrom(type);
     }
 }

@@ -24,21 +24,19 @@ public class FieldsBuilder {
      *
      * @param instance the structure instance (or a {@code Class}) to build the fields for
      * @param parent   the object whose class ends the walk: fields declared by that class
-     *                 and its ancestors are not included; pass an {@code Object} instance
-     *                 to include the whole hierarchy
+     *                 and its ancestors are not included; pass {@code null} (no parent —
+     *                 issue 14 replaced the {@code new Object()} marker with an explicit
+     *                 null) or an {@code Object} instance to include the whole hierarchy
      * @return the ordered fields of {@code instance} declared below {@code parent}'s class
-     * @throws IllegalArgumentException if {@code instance} or {@code parent} is {@code null},
-     *         or {@code parent} is not an instance of a class in {@code instance}'s hierarchy
+     * @throws IllegalArgumentException if {@code instance} is {@code null}, or {@code parent}
+     *         is not an instance of a class in {@code instance}'s hierarchy
      */
     public static Field[] buildFields(Object instance, Object parent) {
         if (instance == null) {
             throw new IllegalArgumentException("instance must not be null");
         }
-        if (parent == null) {
-            throw new IllegalArgumentException("parent must not be null");
-        }
         Class<?> instanceClass = (instance instanceof Class) ? (Class<?>) instance : instance.getClass();
-        Class<?> parentClass = parent.getClass();
+        Class<?> parentClass = (parent == null) ? Object.class : parent.getClass();
         if (parentClass != Object.class && !parentClass.isAssignableFrom(instanceClass)) {
             throw new IllegalArgumentException("parent class " + parentClass.getName()
                     + " is not an ancestor of " + instanceClass.getName());

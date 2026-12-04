@@ -15,14 +15,21 @@ injects the values through the JavaBean setters.
 - Scalar types `byte`, `short`, `int`, `long` (and their boxed forms) read from a `DataInput`.
 - Big-endian by default; a field annotated with `LittleEndian` is read reversed.
 - Arrays of `byte`/`short`/`int`/`long` and `List<T>` containers whose size comes from
-  the `ContainerSize` annotation (`ContainerSize.value()` or `ContainerSize.fieldName()` +
-  `ContainerSize.corrector()`); when a `List` has no `ContainerSize`, `getContainerSize`
-  returns `Long.MAX_VALUE` and the list is read until the stream ends.
+  the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
+  `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or
+  `ContainerSize.untilEof()` — `true` reads the container until the end of the stream
+  (issue 14). A container field without `ContainerSize` is a configuration error: the
+  loader fails fast with a `FieldReadException` and the validator rejects the structure.
 - `Map<K, V>` fields: `ContainerSize` gives the number of key/value pairs; each pair is read as
   one key entry followed by one value entry. Key and value types are taken from the field's
   generic parameters — numeric scalars, `String` (read as a zero-terminated value) or a nested
-  annotated class. Without `ContainerSize` the map is read until the stream ends, and the last
-  partial pair is kept when a truncated key could still be completed.
+  annotated class. With `ContainerSize.untilEof()` the map is read until the stream ends.
+- Until-EOF containers (`List`, `Map` and arrays uniformly): an end of stream exactly between
+  two elements is the normal termination; an end of stream in the middle of an element means
+  the stream is truncated and fails the load with a `FieldReadException` naming the container
+  field ("Truncated stream: ..."), instead of silently accepting a partial last element
+  (issue 14). The boundary decision is exact: the loader counts the bytes consumed from the
+  stream, so even a scalar element cut in half (e.g. two bytes of an `int`) is detected.
 - Containers that already hold data are appended to: if the field's getter returns a `List` /
   `Map`, the loader fills that same instance and no setter is called; a setter is only required
   when the loader has to create the container itself.
@@ -60,9 +67,14 @@ injects the values through the JavaBean setters.
   implements `HasInheritor`, the recorded field values are used to obtain the concrete
   inheritor class, the already read values are copied into it (`CastHelperImpl.cast`) and
   loading continues on the inheritor.
-- Graceful end of file for the last record of a `List` or `Map`: a partially created instance
-  can be carried on the thrown `FieldReadException` via `getPartialCreatedInstance()` and is
-  added to the container (as the last list element, or as the value of the last read key).
+- Partial instance on end of file between top-level fields: when the stream ends while a
+  top-level structure is only partially read, the thrown `FieldReadException` carries the
+  partially created instance via `getPartialCreatedInstance()` — either because at least one
+  field was already read, or because the load continues an inheritor selected by the
+  `ClassSwitcher` (the parent fields were read before the switch, so an end of stream on the
+  first inheritor field is still a truncated record). A container read uses this marker (or
+  the exact byte position) to tell a truncated element from the normal end of an until-EOF
+  container; for the container itself the marker means truncation, not an element to keep.
 
 ## Related Documentation
 
@@ -73,6 +85,7 @@ injects the values through the JavaBean setters.
 ### Source Files
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - concrete loader over an `InputStream` / `DataInput`
 - src/main/java/annotate4j/core/bin/loader/GenericLoader.java - abstract base with all read helpers and self-cloning
+- src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte-counting stream wrapper for the EOF boundary decision
 - src/main/java/annotate4j/core/Loader.java - `Object load() throws FieldReadException`
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - builds the ordered field array
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
@@ -137,14 +150,14 @@ String reading lives in `GenericLoader.readString(Field f)`: both annotations ar
 one of three branches runs. With `StringTerminator` present the value is read by
 `readNullTerminatedString(t.value())`, which loops on `in.readUnsignedByte()` until the
 terminator byte and decodes the collected bytes as ISO-8859-1. Otherwise `ContainerSize` selects
-a fixed-size read: `new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`.
-With neither annotation the field defaults to a null-terminated string
-(`readNullTerminatedString((byte) 0)`); `getContainerSize` is not called in this branch, so its
-`Long.MAX_VALUE` fallback is unreachable from `readString`. When both annotations are present the
-terminator branch wins. The terminated branches wrap `EOFException` in `FieldReadException`
-(whose `getCause()` stays the `EOFException`); the fixed-size branch lets `readByteArray`
-propagate the raw `IOException`. Both reach `readField`/`load`, so a truncated trailing string
-still gets the partial-instance handling of `readList`.
+a fixed-size read: `new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`;
+`ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a string
+needs a terminator or a fixed size). With neither annotation the field defaults to a
+null-terminated string (`readNullTerminatedString((byte) 0)`); `getContainerSize` is not called
+in this branch. When both annotations are present the terminator branch wins. The terminated
+branches wrap `EOFException` in `FieldReadException` (whose `getCause()` stays the
+`EOFException`); the fixed-size branch lets `readByteArray` propagate the raw `IOException`.
+Both reach `readField`/`load`, where the partial-instance rule for top-level fields applies.
 
 Loader ↔ dumper contract (issue 10): all string bytes on both sides are ISO-8859-1
 (`new String(bytes, StandardCharsets.ISO_8859_1)` here, `String.getBytes` in the dumper), so
@@ -156,17 +169,36 @@ dump-only metadata: this loader never reads them, so prefixed fields do not roun
 Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
 the format is byte-oriented, one byte per char.
 
-`GenericLoader.getContainerSize(Field f)` returns `Long.MAX_VALUE` when the field carries no
-`ContainerSize` annotation; otherwise it uses `value()` or the getter of the counter field
-named by `fieldName()`. A raw counter value in the range -1 to -255 is the sign-extended form
-of an unsigned byte counter and is first reinterpreted with `raw & 0xFF` (so -56 becomes 200);
-`corrector()` is added after this reinterpretation, and a negative total raises
-`FieldReadException("Negative container size ...")`. `readArray` additionally rejects a size
-greater than `Integer.MAX_VALUE` (including the `Long.MAX_VALUE` no-annotation fallback) with a
-`FieldReadException` before allocating, so an unsized array fails with a meaningful error
-instead of `NegativeArraySizeException`. A failure to invoke the counter getter is wrapped in
-`FieldReadException("Can not invoke getter ...")`; a missing getter still raises
-`WrongContainerSizeFieldException`.
+`GenericLoader.getContainerSize(Field f)` resolves the element count of a container field from
+its `ContainerSize` annotation: `value()` wins when set; otherwise the getter of the counter
+field named by `fieldName()` is invoked. A raw counter value in the range -1 to -255 is the
+sign-extended form of an unsigned byte counter and is first reinterpreted with `raw & 0xFF`
+(so -56 becomes 200); `corrector()` is added after this reinterpretation, and a negative total
+raises `FieldReadException("Negative container size ...")`. With `untilEof() = true` — which
+can not be combined with `value()`/`fieldName()` — the method returns `Long.MAX_VALUE` as the
+"read until the end of the stream" marker. A container field without the annotation at all is
+a configuration error (issue 14): `getContainerSize` fails fast with a `FieldReadException`
+naming the field and the `untilEof` alternative (previously it silently returned
+`Long.MAX_VALUE`, which made unsized lists/maps read to the end of the stream and unsized
+arrays fail with a misleading size message). `readArray` rejects a size greater than
+`Integer.MAX_VALUE` with a `FieldReadException` before allocating; with the until-EOF marker
+it instead collects the elements in a growable buffer and converts them to the array type, so
+until-EOF reading works uniformly for arrays, lists and maps. A failure to invoke the counter
+getter is wrapped in `FieldReadException("Can not invoke getter ...")`; a missing getter still
+raises `WrongContainerSizeFieldException`.
+
+Until-EOF termination is decided per element in `readList`/`readMap`/`readArray`: before each
+element the loader records `streamPosition()` — the byte count of the `CountingInputStream`
+wrapper that `InputStreamLoader` puts around the input stream and that all loaders of one
+clone tree share. When the element read fails and an `EOFException` is found anywhere in the
+cause chain (`isEndOfStream`), the position is compared: unchanged means the end of stream is
+exactly at the element boundary and the container terminates normally; advanced means the
+element was cut in half and the load fails with
+`FieldReadException("Truncated stream: unexpected end of stream in the middle of element ...")`
+naming the container field. When the loader was created over a raw `DataInput` without byte
+counting, the partial-instance marker of the nested load is the fallback evidence of a
+partially read element. A sized container never treats end of stream as normal termination:
+the `FieldReadException` propagates unchanged.
 
 Skipping is resolved per field by `GenericLoader.getSkipBytes(Field f)`, called at the start of
 `InputStreamLoader.readField` and applied with `in.skipBytes(skipBytes)` only when the result is

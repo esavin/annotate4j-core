@@ -29,7 +29,12 @@ is reported as a `ValidationException` subtype from
 - `SetterValidator` / `GetterValidator` — require a public `setXxx`/`getXxx` whose type matches
   the field (`SetterNotFoundException`, `GetterNotFoundException`).
 - `ContainerValidator` — checks `ContainerSize` metadata:
-  `AmbiguousContainerSizeValueException` when both `value()` and `fieldName()` are set,
+  `MissingContainerSizeException` when a container field (`List`, `Map` or array) carries no
+  `ContainerSize` annotation at all (issue 14 — the number of elements is unknown, so the
+  structure is not loadable; declare a fixed size, a counter field, or `untilEof = true`),
+  `AmbiguousUntilEofException` when `untilEof = true` is combined with `value()` or
+  `fieldName()`, `UnsupportedTypeException` when `untilEof = true` is put on a non-container
+  field, `AmbiguousContainerSizeValueException` when both `value()` and `fieldName()` are set,
   `MissingContainerSizeFieldException` when neither a field nor a getter with the named
   counter exists, `WrongContainerSizeTypeException` when the counter field type or getter
   return type is not numeric, `CounterFieldNotInitializedException` when the counter field is

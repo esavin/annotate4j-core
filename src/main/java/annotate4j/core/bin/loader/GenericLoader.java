@@ -30,6 +30,12 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected DataInput in;
     protected Object instance = null;
     Object parent = null;
+    /**
+     * The byte-counting wrapper around the input stream, shared by the whole loader clone
+     * tree (issue 14); null when the loader was created over a raw {@code DataInput} — then
+     * the truncated-element detection falls back to the partial-instance marker.
+     */
+    CountingInputStream countingStream;
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
@@ -85,6 +91,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
         if (t != null) {
             result = readNullTerminatedString(t.value());
         } else if (containerSize != null) {
+            if (containerSize.untilEof()) {
+                throw new FieldReadException("@ContainerSize(untilEof = true) is not supported for String field "
+                        + f.getName() + " in class " + instance.getClass().getName()
+                        + ": a string value needs a terminator (StringTerminator) or a fixed size");
+            }
             result = new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1);
         } else {
             result = readNullTerminatedString((byte) 0); // default: null-terminated string
@@ -108,30 +119,34 @@ public abstract class GenericLoader implements Loader, Cloneable {
             FieldReadException, IOException {
 
         long containerSize = getContainerSize(f);
-        if (containerSize > Integer.MAX_VALUE) {
-            throw new FieldReadException("Can not allocate array for field " + f.getName() + " in class "
-                    + instance.getClass().getName() + ": container size " + containerSize
-                    + (containerSize == Long.MAX_VALUE ? " (no @ContainerSize annotation specified)" : "")
-                    + " exceeds " + Integer.MAX_VALUE);
-        }
-
         Class elementType = f.getType().getComponentType();
         Object obj;
 
-        if (elementType.equals(int.class)) {
-            obj = readIntArray(containerSize);
-        } else if (elementType.equals(byte.class)) {
-            obj = readByteArray(containerSize);
-        } else if (elementType.equals(short.class)) {
-            obj = readShortArray(containerSize);
-        } else if (elementType.equals(long.class)) {
-            obj = readLongArray(containerSize);
+        if (containerSize == Long.MAX_VALUE) {
+            // @ContainerSize(untilEof = true): read elements until the end of the stream
+            obj = readArrayUntilEof(f, elementType);
         } else {
-            Object[] objectArray = (Object[]) Array.newInstance(elementType, (int) containerSize);
-            for (int i = 0; i < containerSize; i++) {
-                objectArray[i] = readContainerEntry(elementType, f);
+            if (containerSize > Integer.MAX_VALUE) {
+                throw new FieldReadException("Can not allocate array for field " + f.getName() + " in class "
+                        + instance.getClass().getName() + ": container size " + containerSize
+                        + " exceeds " + Integer.MAX_VALUE);
             }
-            obj = objectArray;
+
+            if (elementType.equals(int.class)) {
+                obj = readIntArray(containerSize);
+            } else if (elementType.equals(byte.class)) {
+                obj = readByteArray(containerSize);
+            } else if (elementType.equals(short.class)) {
+                obj = readShortArray(containerSize);
+            } else if (elementType.equals(long.class)) {
+                obj = readLongArray(containerSize);
+            } else {
+                Object[] objectArray = (Object[]) Array.newInstance(elementType, (int) containerSize);
+                for (int i = 0; i < containerSize; i++) {
+                    objectArray[i] = readContainerEntry(elementType, f);
+                }
+                obj = objectArray;
+            }
         }
         try {
             Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
@@ -141,6 +156,43 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     " class, field " + f.getName());
         }
         return true;
+    }
+
+    /**
+     * Reads an until-EOF array (issue 14): elements are collected into a growable buffer
+     * until the end of the stream and then converted to the array type, so until-EOF reading
+     * works uniformly for arrays, lists and maps. An end of stream exactly between two
+     * elements terminates the array; an end of stream in the middle of an element raises a
+     * truncated-stream {@code FieldReadException}. Elements are read like list elements
+     * except that the {@code LittleEndian} annotation of the field is not applied: arrays
+     * are always read big-endian, consistently with the sized array readers.
+     */
+    private Object readArrayUntilEof(Field f, Class elementType) throws FieldReadException {
+        List<Object> elements = new ArrayList<>();
+        long l = 0;
+        while (true) {
+            long elementStart = streamPosition();
+            Object o;
+            try {
+                o = readContainerEntry(elementType, null);
+            } catch (FieldReadException fre) {
+                if (isEndOfStream(fre)) {
+                    if (isTruncatedElement(elementStart, fre)) {
+                        throw truncatedStreamException(f, l, fre);
+                    }
+                    // end of stream exactly at an element boundary: normal termination
+                    break;
+                }
+                throw fre;
+            }
+            elements.add(o);
+            l++;
+        }
+        Object array = Array.newInstance(elementType, elements.size());
+        for (int i = 0; i < elements.size(); i++) {
+            Array.set(array, i, elements.get(i));
+        }
+        return array;
     }
 
     private byte[] readByteArray(long containerSize) throws IOException {
@@ -208,15 +260,35 @@ public abstract class GenericLoader implements Loader, Cloneable {
         return loader.load();
     }
 
+    /**
+     * Resolves the number of elements of a container field. Exactly one source must be
+     * declared by the {@code @ContainerSize} annotation of the field (issue 14):
+     * {@code value()} (a fixed size), {@code fieldName()} (a counter field, with the raw
+     * unsigned-byte reinterpretation applied before {@code corrector()}), or
+     * {@code untilEof() = true}, which yields {@link Long#MAX_VALUE} as the size marker —
+     * the container read loops treat it as "read until the end of the stream". A container
+     * field without the annotation is a configuration error and fails fast with a
+     * {@code FieldReadException} (the validator rejects such structures up front with
+     * {@code MissingContainerSizeException}).
+     */
     protected long getContainerSize(Field f) throws
             FieldReadException {
 
-        ContainerSize cs;
-        try {
-            cs = AnnotationHelper.getAnnotation(instance.getClass(), f, ContainerSize.class);
-        } catch (AnnotationNotSpecifiedException ee) {
+        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(instance.getClass(), f, ContainerSize.class);
+        if (cs == null) {
+            throw new FieldReadException("Container field " + f.getName() + " in class "
+                    + instance.getClass().getName() + " has no @ContainerSize annotation:"
+                    + " declare the number of elements with @ContainerSize(value = ...) or"
+                    + " @ContainerSize(fieldName = ...), or read the container until the end"
+                    + " of the stream with @ContainerSize(untilEof = true)");
+        }
+        if (cs.untilEof()) {
+            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
+                throw new FieldReadException("@ContainerSize(untilEof = true) on field " + f.getName()
+                        + " in class " + instance.getClass().getName()
+                        + " can not be combined with value() or fieldName()");
+            }
             return Long.MAX_VALUE;
-            //throw new UnspecifiedContainerSizeException(f.getName(), instance.getClass().getName());
         }
 
         if (cs.value() != -1) {
@@ -257,6 +329,57 @@ public abstract class GenericLoader implements Loader, Cloneable {
             return l;
         }
         throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName());
+    }
+
+    /**
+     * Position of the shared stream in bytes, or -1 when the loader was created over a raw
+     * {@code DataInput} without byte counting (see {@code InputStreamLoader}). All loaders
+     * cloned from one root share the same counting stream, so the position is exact for
+     * nested structures and container elements as well.
+     */
+    protected long streamPosition() {
+        return countingStream == null ? -1 : countingStream.getCount();
+    }
+
+    /**
+     * True when the failure was caused by an end of stream: an {@code EOFException} found
+     * anywhere in the cause chain of the {@code FieldReadException}.
+     */
+    protected boolean isEndOfStream(FieldReadException fre) {
+        Throwable cause = fre;
+        while (cause != null) {
+            if (cause instanceof EOFException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
+    }
+
+    /**
+     * Decides whether an end of stream hit while reading one container element means a
+     * truncated stream ({@code true}) or the normal end of an until-EOF container
+     * ({@code false} — the end of stream is exactly at the element boundary). With byte
+     * counting the decision is exact: the element is truncated when it has already consumed
+     * at least one byte. Without counting (a loader over a raw {@code DataInput}) the
+     * partial-instance marker of the nested load is the best available evidence of a
+     * partially read element.
+     */
+    protected boolean isTruncatedElement(long elementStart, FieldReadException fre) {
+        if (elementStart >= 0) {
+            return streamPosition() > elementStart;
+        }
+        return fre.getPartialCreatedInstance() != null;
+    }
+
+    /**
+     * The failure raised when an until-EOF container ends in the middle of an element: the
+     * stream is truncated and the container can not be completed (issue 14).
+     */
+    protected FieldReadException truncatedStreamException(Field f, long elementIndex, FieldReadException cause) {
+        return new FieldReadException("Truncated stream: unexpected end of stream in the middle of element "
+                + elementIndex + " of container field " + f.getName() + " in class "
+                + instance.getClass().getName(), cause);
     }
 
     protected int getSkipBytes(Field f) throws FieldReadException {
@@ -371,30 +494,28 @@ public abstract class GenericLoader implements Loader, Cloneable {
             newMap = true;
         }
         long l = 0;
-        Object key = null;
-        Object value = null;
-        try {
-
-            while (l < containerSize) {
+        while (l < containerSize) {
+            // one element of a Map container is a key/value pair: the end-of-stream boundary
+            // is checked before the key, so an EOF after a complete key (or in the middle of
+            // one) is a truncated stream, not a normal termination (issue 14)
+            long pairStart = streamPosition();
+            Object key;
+            Object value;
+            try {
                 key = readContainerEntry(keyClass, null);
                 value = readContainerEntry(valueClass, null);
-                map.put(key, value);
-                key = null;
-                value = null;
-                l++;
-            }
-        } catch (FieldReadException fre) {
-            if (fre.getCause() instanceof EOFException && Long.MAX_VALUE == containerSize) {
-                if (fre.getPartialCreatedInstance() != null) {
-                    if (key != null && value != null) {
-                        map.put(key, value);
-                    } else if (key != null) {
-                        map.put(key, fre.getPartialCreatedInstance());
+            } catch (FieldReadException fre) {
+                if (Long.MAX_VALUE == containerSize && isEndOfStream(fre)) {
+                    if (isTruncatedElement(pairStart, fre)) {
+                        throw truncatedStreamException(f, l, fre);
                     }
+                    // end of stream exactly between two pairs: normal termination
+                    break;
                 }
-            } else {
                 throw fre;
             }
+            map.put(key, value);
+            l++;
         }
 
 
@@ -432,20 +553,23 @@ public abstract class GenericLoader implements Loader, Cloneable {
             newList = true;
         }
         long l = 0;
-        try {
-            while (l < containerSize) {
-                Object o = readContainerEntry(clazz, f);
-                list.add(o);
-                l++;
-            }
-        } catch (FieldReadException fre) {
-            if (fre.getCause() instanceof EOFException && Long.MAX_VALUE == containerSize) {
-                if (fre.getPartialCreatedInstance() != null) {
-                    list.add(fre.getPartialCreatedInstance());
+        while (l < containerSize) {
+            long elementStart = streamPosition();
+            Object o;
+            try {
+                o = readContainerEntry(clazz, f);
+            } catch (FieldReadException fre) {
+                if (Long.MAX_VALUE == containerSize && isEndOfStream(fre)) {
+                    if (isTruncatedElement(elementStart, fre)) {
+                        throw truncatedStreamException(f, l, fre);
+                    }
+                    // end of stream exactly between two elements: normal termination
+                    break;
                 }
-            } else {
                 throw fre;
             }
+            list.add(o);
+            l++;
         }
 
 
@@ -529,16 +653,16 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * ancestors injected, but values the child adds while reading its own structure stay
      * inside the child's subtree — they do not leak back to the parent or sideways into
      * sibling subtrees, and parallel loads no longer race on one shared map.
-     * {@code isNeedInjection} is copied explicitly. {@code parent} is reset to a plain
-     * {@code Object} marker so the clone's field walk covers the whole hierarchy of the new
-     * instance (the caller re-sets it via load(inheritor, superClass) when a class switch
-     * must truncate the walk); {@code instance} is overwritten by the caller right after
-     * cloning.
+     * {@code isNeedInjection} is copied explicitly. {@code parent} is reset to {@code null}
+     * (no parent, issue 14 — the {@code new Object()} marker is gone) so the clone's field
+     * walk covers the whole hierarchy of the new instance (the caller re-sets it via
+     * load(inheritor, superClass) when a class switch must truncate the walk);
+     * {@code instance} is overwritten by the caller right after cloning.
      */
     @Override
     protected Object clone() throws CloneNotSupportedException {
         GenericLoader loader = (GenericLoader) super.clone();
-        loader.parent = new Object();
+        loader.parent = null;
         loader.isNeedInjection = this.isNeedInjection;
         loader.injectedVariable = this.injectedVariable == null ? null : new HashMap<>(this.injectedVariable);
         return loader;

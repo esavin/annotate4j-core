@@ -118,6 +118,11 @@ This method is documented in the class Javadoc as the extension point for custom
 - `GetterValidator` — a public no-argument getter must exist and its return type must equal the
   field type (`GetterNotFoundException`).
 - `ContainerValidator` — validates `ContainerSize`:
+  a container field (`List`, `Map` or array) without the annotation raises
+  `MissingContainerSizeException` (issue 14 — the element count is unknown, so the structure
+  is not loadable); `untilEof() = true` must not be combined with `value()` or `fieldName()`
+  (`AmbiguousUntilEofException`) and is only allowed on container fields
+  (`UnsupportedTypeException` otherwise);
   `AmbiguousContainerSizeValueException` if `cs.value() > 0 && !cs.fieldName().isEmpty()`;
   otherwise it looks the named counter up in `FieldsBuilder.buildFields(clazz)`.
   When a field with that name exists, its type must be numeric
@@ -133,6 +138,7 @@ This method is documented in the class Javadoc as the extension point for custom
 `ValidationException` is the base; siblings include `UnsupportedTypeException`,
 `MissingOrderedFieldsException`, `DuplicateFieldOrderIndexException`, `SetterNotFoundException`,
 `GetterNotFoundException`, `InheritanceException`, `AmbiguousContainerSizeValueException`,
+`MissingContainerSizeException`, `AmbiguousUntilEofException`,
 `MissingContainerSizeFieldException`, `WrongContainerSizeTypeException`,
 `CounterFieldNotInitializedException`, `ValidationInstantiationException` and
 `ValidationIllegalAccessException`.
