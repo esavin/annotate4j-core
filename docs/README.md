@@ -51,8 +51,6 @@ Java packages (all under the `annotate4j.core` root package):
   Files: `src/main/java/annotate4j/core/validation/`.
 - `annotate4j.core.worker` — generic worker interfaces `Worker`, `IdentityMapWorker`,
   `ToStringWorker`. Files: `src/main/java/annotate4j/core/worker/`.
-- `annotate4j.core.runner` — `ConsoleRunner` / `ConsoleRunnerMBean` JMX console entry point.
-  Files: `src/main/java/annotate4j/core/runner/`.
 
 **Entry points:**
 
@@ -62,7 +60,6 @@ Java packages (all under the `annotate4j.core` root package):
   — write an annotated object graph back to a stream.
 - `annotate4j.core.validation.ValidatorImpl.validate(Class clazz)` — validate an annotated
   structure class.
-- `annotate4j.core.runner.ConsoleRunner.main(String args[])` — JMX console runner.
 
 ## Function Documentation
 
