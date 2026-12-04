@@ -23,10 +23,20 @@ public class InputStreamLoader extends GenericLoader implements Cloneable {
     //private Logger log = Logger.getLogger(InputStreamLoader.class.getName());
 
 
+    /**
+     * Creates a loader that reads the annotated structure {@code instance} from {@code is}.
+     *
+     * <p>The loader does not close the stream: the caller owns {@code is} and is
+     * responsible for closing it (e.g. with try-with-resources).
+     *
+     * @param is       the stream to read from; owned and closed by the caller
+     * @param instance the annotated structure instance to fill
+     * @throws NullPointerException if {@code is} or {@code instance} is {@code null}
+     */
     public InputStreamLoader(InputStream is, Object instance) {
         this.parent = new Object();
-        this.in = new DataInputStream(is);
-        this.instance = instance;
+        this.in = new DataInputStream(Objects.requireNonNull(is, "input stream must not be null"));
+        this.instance = Objects.requireNonNull(instance, "structure instance must not be null");
     }
 
     InputStreamLoader(DataInput in, Map<String, Object> injectedVariable) {
