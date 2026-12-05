@@ -66,12 +66,12 @@ public class NonOrderedFieldValidationTest {
     }
 
     @Test
-    public void testDocumentedContractForNonOrderedContainerFieldsIsKept() throws Exception {
-        // the pre-existing, documented contract is deliberately unchanged by this fix: a
-        // non-ordered field whose declared type is a non-List collection or a non-Map map
-        // subtype is still rejected (OrderedFieldValidatorTest), only the walk into the
-        // type of a non-ordered field is gone
-        expectUnsupported(NonOrderedHashMap.class, "cache", HashMap.class.getName());
+    public void testNonOrderedContainerFieldIsAccepted() throws Exception {
+        // a helper field of any container type is legal as long as it carries no
+        // @FieldOrder: the loader and the dumper never touch it (before the review the
+        // validator rejected a non-List collection helper while accepting an Object one)
+        new ValidatorImpl().validate(NonOrderedHashMap.class);
+        new ValidatorImpl().validateForDump(NonOrderedHashMap.class);
     }
 
     @Test
