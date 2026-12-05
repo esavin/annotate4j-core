@@ -20,6 +20,11 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
@@ -38,6 +43,20 @@ import java.util.Map;
  * container size for the stream to stay in sync. String elements of lists, arrays and maps
  * are always written with the {@code 0} terminator because the loader reads them as
  * null-terminated.
+ *
+ * <p>String representability (issue 13): a terminated string whose ENCODED bytes contain
+ * the active terminator byte can not be read back — the loader stops at the first
+ * terminator byte and everything after it desynchronizes the stream — so it is rejected
+ * with a {@link FieldWriteException} naming the field path, in every string position
+ * (field, {@code String[]} element, {@code List<String>} element, string map key/value).
+ * The check runs on the encoded bytes, because encoding can introduce the terminator byte
+ * (e.g. U+00E4 encodes to {@code 0xE4}). Encoding uses the strict policy — a
+ * {@code CharsetEncoder} with {@code CodingErrorAction.REPORT} — so a character with no
+ * ISO-8859-1 representation (above U+00FF) is rejected with a {@link FieldWriteException}
+ * instead of being silently replaced and lost. A {@link ContainerSize} string has no
+ * active terminator (the loader reads it by fixed length), so any Latin-1 byte, including
+ * NUL, is representable there; values that must contain arbitrary bytes need such a
+ * length-prefixed representation.
  *
  * <p>Sized containers (issue 06): before the first byte of a {@code @ContainerSize}-sized
  * {@code List}/{@code Map}/array field is written — including its {@code SkipBytes} padding —
@@ -321,8 +340,18 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 // issue 12: reject before the prefix, the value and the postfix
                 throw nullValue("field " + fieldPath(f));
             }
+            // issue 13: encode and check before the prefix, so a rejected value writes
+            // none of its bytes
+            byte[] bytes = encodeString(s, fieldPath(f));
+            Integer terminator = stringTerminatorOf(f);
+            if (terminator != null) {
+                checkTerminatorAbsent(bytes, terminator, fieldPath(f));
+            }
             writePrefix(f);
-            writeStringValue(f, s);
+            out.write(bytes);
+            if (terminator != null) {
+                out.writeByte(terminator);
+            }
             writePostfix(f);
             return true;
         }
@@ -330,18 +359,69 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     /**
-     * Writes the ISO-8859-1 bytes of {@code s} followed by the terminator byte the loader
-     * expects: the {@link StringTerminator} value when the field carries that annotation,
-     * no terminator for a {@link ContainerSize} field (fixed size, written as-is), and the
-     * default null terminator otherwise.
+     * The terminator byte the loader expects after the string value of {@code f}: the
+     * {@link StringTerminator} value when the field carries that annotation, the default
+     * {@code 0} otherwise, and none ({@code null}) for a {@link ContainerSize} field,
+     * which the loader reads by fixed length — so a sized string has no active terminator
+     * and any Latin-1 byte, including NUL, is representable in it (issue 13).
      */
-    private void writeStringValue(Field f, String s) throws IOException {
-        out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+    private static Integer stringTerminatorOf(Field f) {
         StringTerminator t = AnnotationHelper.getAnnotationOrNull(f, StringTerminator.class);
         if (t != null) {
-            out.writeByte(t.value());
-        } else if (AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class) == null) {
-            out.writeByte(0);
+            return t.value() & 0xFF;
+        }
+        if (AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class) == null) {
+            return 0;
+        }
+        return null;
+    }
+
+    /**
+     * Encodes {@code s} as ISO-8859-1 with the strict issue-13 policy: a character with no
+     * ISO-8859-1 representation (above U+00FF) is rejected with a
+     * {@link FieldWriteException} naming the field path, instead of being silently
+     * replaced by the encoder's default replacement byte — a replacement loses the value
+     * and can even produce the terminator byte itself.
+     */
+    private byte[] encodeString(String s, String path) throws FieldWriteException {
+        CharsetEncoder encoder = StandardCharsets.ISO_8859_1.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        ByteBuffer encoded;
+        try {
+            encoded = encoder.encode(CharBuffer.wrap(s));
+        } catch (CharacterCodingException e) {
+            throw new FieldWriteException("Can not write string value for " + path + " of class "
+                    + instance.getClass().getName() + ": the string contains characters that have"
+                    + " no ISO-8859-1 representation (the byte-oriented format carries one byte"
+                    + " per char, up to U+00FF), and the strict encoding policy rejects them"
+                    + " instead of silently replacing them and losing the value (issue 13)", e);
+        }
+        byte[] bytes = new byte[encoded.remaining()];
+        encoded.get(bytes);
+        return bytes;
+    }
+
+    /**
+     * Issue 13: rejects a terminated string whose ENCODED bytes contain the active
+     * terminator byte — the loader stops at the first terminator byte, so the value could
+     * not be read back and everything after it would desynchronize the stream. The check
+     * runs on the encoded bytes, not on the chars, because encoding can introduce the
+     * terminator byte (e.g. U+00E4 encodes to {@code 0xE4}, which may be the
+     * {@code @StringTerminator} value).
+     */
+    private void checkTerminatorAbsent(byte[] bytes, int terminator, String path) throws FieldWriteException {
+        for (byte b : bytes) {
+            if ((b & 0xFF) == terminator) {
+                throw new FieldWriteException("Can not write string value for " + path + " of class "
+                        + instance.getClass().getName() + ": the ISO-8859-1 encoding of the string"
+                        + " contains the terminator byte 0x"
+                        + Integer.toHexString(terminator).toUpperCase()
+                        + " that terminates the value on load, so the stream could not be read back"
+                        + " (the loader would stop at the embedded terminator and desynchronize);"
+                        + " a value that must contain arbitrary bytes needs a length-prefixed"
+                        + " @ContainerSize string (issue 13)");
+            }
         }
     }
 
@@ -649,9 +729,17 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                     + " for field " + elementPath + " of class " + instance.getClass().getName()
                     + ": nested arrays are not supported");
         }
-        writePrefix(f);
+        // string container elements are read back as null-terminated strings, so the
+        // encoded bytes must not contain the terminator byte (issue 13); encode and check
+        // before the prefix, so a rejected value writes none of its bytes
+        byte[] stringBytes = null;
         if (obj instanceof String) {
-            out.write(((String) obj).getBytes(StandardCharsets.ISO_8859_1));
+            stringBytes = encodeString((String) obj, elementPath);
+            checkTerminatorAbsent(stringBytes, 0, elementPath);
+        }
+        writePrefix(f);
+        if (stringBytes != null) {
+            out.write(stringBytes);
             out.writeByte(0);
         } else if (obj instanceof Byte || obj instanceof Short || obj instanceof Integer || obj instanceof Long) {
             // numeric container elements are written with the byte order of the container
@@ -766,9 +854,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 // instead of skipping the element silently
                 throw nullValue("field " + fieldPath(f) + "[" + i + "]");
             }
+            // string array elements are read back as null-terminated strings, so the
+            // encoded bytes must not contain the terminator byte (issue 13); encode and
+            // check before the prefix, so a rejected value writes none of its bytes
+            byte[] bytes = encodeString(s, fieldPath(f) + "[" + i + "]");
+            checkTerminatorAbsent(bytes, 0, fieldPath(f) + "[" + i + "]");
             writePrefix(f);
-            // string array elements are read back as null-terminated strings
-            out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+            out.write(bytes);
             out.writeByte(0);
             writePostfix(f);
         }

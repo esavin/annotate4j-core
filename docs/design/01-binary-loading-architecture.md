@@ -443,10 +443,12 @@ defaults.
 - **Strings are byte-oriented, not charset-oriented** — a terminated `String` is decoded one
   byte per char (ISO-8859-1), and the fixed-length variant uses the same decoding; the
   terminator byte itself is consumed from the stream but not stored. The dumper applies the
-  same contract in the other direction (`String.getBytes(StandardCharsets.ISO_8859_1)`, never
+  same contract in the other direction (strict ISO-8859-1 encoding, never
   the platform default charset and never `DataOutput.writeBytes`), so the byte layout of a
   string does not depend on the OS or locale; characters above U+00FF have no ISO-8859-1
-  representation and are replaced on write.
+  representation and are rejected by the dumper with a `FieldWriteException` (issue 13), as
+  is any terminated string whose encoded bytes contain the active terminator byte — the
+  round-trip guarantee is scoped to the strings the byte-oriented format can represent.
 - **Explicit end-of-stream semantics instead of a magic size (issue 14)** — "read until the
   end of the stream" is declared with `@ContainerSize(untilEof = true)` and works uniformly
   for `List`, `Map` and arrays; a container field without `@ContainerSize` is a configuration

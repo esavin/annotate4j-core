@@ -20,10 +20,16 @@ structure read with the loader can be written back in the same layout.
   (issue 09): `short[]`/`int[]`/`long[]` fields, boxed numeric arrays (`Short[]`,
   `Integer[]`, `Long[]`), numeric `List` elements and numeric `Map` keys/values, sized and
   until-EOF containers alike.
-- `String` fields are written as ISO-8859-1 bytes (`String.getBytes(StandardCharsets.ISO_8859_1)`),
-  never with the platform default charset, followed by the terminator byte the loader expects:
-  the `StringTerminator.value()` when the field carries that annotation, the default `0`
-  otherwise; a `ContainerSize` string field is written as-is, without a terminator.
+- `String` fields are written as ISO-8859-1 bytes (a strict `CharsetEncoder` with
+  `CodingErrorAction.REPORT`, never the platform default charset), followed by the
+  terminator byte the loader expects: the `StringTerminator.value()` when the field
+  carries that annotation, the default `0` otherwise; a `ContainerSize` string field is
+  written as-is, without a terminator. String representability (issue 13): a string that
+  has no ISO-8859-1 representation (a character above U+00FF) or whose ENCODED bytes
+  contain the active terminator byte is rejected with a `FieldWriteException` naming the
+  field path, in every string position (field, `String[]` element, `List<String>`
+  element, string map key/value); a `ContainerSize` string has no active terminator, so
+  any Latin-1 byte, including NUL, is representable there.
 - Arrays of `byte`, `int`, `short`, `long` and `String` are written element by element;
   `String` array elements are null-terminated.
 - Arrays of objects (annotated structure classes or boxed numbers) are written element by
@@ -145,18 +151,30 @@ to the number of non-null elements (issue-12 requirement); a sized container who
 size matches but which contains a null element passes the size check and is then rejected
 at the null element itself.
 
-String encoding (issue 10): every string — field values, prefix/postfix literals and
-list/array/map elements — is written as ISO-8859-1 bytes (`String.getBytes`), which is
+String encoding (issues 10, 13): every string — field values, prefix/postfix literals and
+list/array/map elements — is written as ISO-8859-1 bytes, which is
 byte-for-byte symmetric with the loader's `new String(bytes, StandardCharsets.ISO_8859_1)`
 decoding and independent of the platform default charset. `DataOutput.writeBytes` is no
-longer used anywhere. `writeStringValue(Field f, String s)` appends the terminator the
+longer used anywhere. `writeString(Field f)` appends the terminator the
 loader expects: `StringTerminator.value()` when present, nothing for a `ContainerSize`
 string (the caller must make the byte length match the fixed size — the dumper does not
 pad or truncate), and the default `0` otherwise. Container string elements
 (`writeContainerElement`) always get the `0` terminator because
-`GenericLoader.readContainerEntry` reads them null-terminated. Because characters above
-U+00FF have no ISO-8859-1 representation, such characters are replaced on write; the
-format is byte-oriented, one byte per char.
+`GenericLoader.readContainerEntry` reads them null-terminated. String representability
+(issue 13): values are encoded by `encodeString(String, String)` with a strict
+`CharsetEncoder` (`CodingErrorAction.REPORT` for malformed and unmappable input), so a
+character above U+00FF — which has no ISO-8859-1 representation — is rejected with a
+`FieldWriteException` naming the field path instead of being silently replaced by the
+encoder's default replacement byte (a replacement loses the value and can even produce the
+terminator byte itself). When a terminator is active, `checkTerminatorAbsent` rejects a
+value whose ENCODED bytes contain the terminator byte — the loader stops at the first
+terminator byte, so such a stream could not be read back; the check runs on the encoded
+bytes because encoding can introduce the terminator (e.g. U+00E4 encodes to `0xE4`). A
+`ContainerSize` string has no active terminator (the loader reads it by fixed length), so
+any Latin-1 byte, including NUL, is representable there; values that must contain
+arbitrary bytes need such a length-prefixed representation. The round-trip guarantee of
+the byte-oriented format is therefore: representable Latin-1 strings round-trip exactly,
+and everything else fails the dump loudly instead of loading back changed.
 
 `writeContainer(Field f)` recognises `List`, `Map` and arrays. `writeMap(Field f)` iterates
 `entrySet()` and writes key and value through `writeContainerElement`, the same helper

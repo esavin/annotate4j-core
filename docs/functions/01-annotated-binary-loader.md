@@ -227,8 +227,11 @@ both sides (issue 09): the dumper reverses the bytes of every numeric element an
 loader reads them reversed, for primitive and boxed arrays, lists and maps, sized and
 until-EOF alike. Note that `FieldPrefix`/`FieldPostfix` are
 dump-only metadata: this loader never reads them, so prefixed fields do not round-trip.
-Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
-the format is byte-oriented, one byte per char.
+Characters above U+00FF have no ISO-8859-1 representation — the format is byte-oriented,
+one byte per char — and the dumper rejects such values with a `FieldWriteException`
+(issue 13), as well as terminated strings whose encoded bytes contain the active
+terminator byte, so the round-trip guarantee is: a string the dumper accepts loads back
+unchanged.
 
 `GenericLoader.getContainerReadSpec(Field f)` resolves how the elements of a container field
 are read from its `ContainerSize` annotation and returns a `ContainerReadSpec` — the read
