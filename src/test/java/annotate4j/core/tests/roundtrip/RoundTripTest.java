@@ -5,6 +5,7 @@ import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.annotation.LittleEndian;
 import annotate4j.core.bin.annotation.SkipBytes;
 import annotate4j.core.bin.dump.OutputStreamBuilder;
+import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import annotate4j.core.bin.loader.InputStreamLoader;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -22,7 +23,8 @@ import java.util.Map;
  * for Map and long[] fields (which the dumper previously could not write at all), for
  * List&lt;String&gt; fields (whose elements the loader reads as null-terminated strings),
  * and for fields annotated with @SkipBytes (which the dumper previously did not pad with
- * zero bytes). Null list elements are skipped silently on dump - the documented behavior.
+ * zero bytes). Null list elements have no stream representation and are rejected by the
+ * dumper with a FieldWriteException (the issue-12 null contract).
  *
  * @author Eugene Savin
  */
@@ -91,22 +93,26 @@ public class RoundTripTest {
     }
 
     @Test
-    public void testNullListElementsAreSkipped() throws Exception {
+    public void testNullListElementRejectedByDumper() throws Exception {
         UntilEofStringListStruct toDump = new UntilEofStringListStruct();
         toDump.getList().add("a");
         toDump.getList().add(null);
         toDump.getList().add("b");
-        // documented behavior (issue 10): null list elements can not be represented in the
-        // stream and are skipped silently, so only "a" and "b" are written and read back.
-        // The container is until-EOF because since issue 06 a SIZED container whose raw size
-        // - counting null elements - differs from @ContainerSize is rejected by the dumper
-        // (nulls must not implicitly reduce the actual count); the null write policy itself
-        // is the issue-12 contract.
-        Assert.assertEquals(dump(toDump), new byte[]{'a', 0, 'b', 0},
-                "null list elements must be skipped silently on dump");
-        UntilEofStringListStruct loaded = (UntilEofStringListStruct) load(dump(toDump), new UntilEofStringListStruct());
-        Assert.assertEquals(loaded.getList(), Arrays.asList("a", "b"),
-                "the loader reads back only the non-null elements");
+        // issue 12: null has no stream representation (the loader has no presence
+        // encoding), so the dumper must reject the null element with a FieldWriteException
+        // naming the element, instead of the old behavior of skipping it silently - the
+        // silent skip wrote 2 elements for a 3-element list and desynchronized the loader.
+        // The container is until-EOF because since issue 06 a SIZED container whose raw
+        // size - counting null elements - differs from @ContainerSize is rejected by the
+        // dumper before any element is written (nulls must not implicitly reduce the
+        // actual count).
+        try {
+            dump(toDump);
+            Assert.fail("a null list element must be rejected with a FieldWriteException (issue 12)");
+        } catch (FieldWriteException e) {
+            Assert.assertTrue(e.getMessage() != null && e.getMessage().contains("list[1]"),
+                    "the error must name the null element, got: " + e.getMessage());
+        }
     }
 
     @Test

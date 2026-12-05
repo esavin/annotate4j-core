@@ -4,59 +4,52 @@ import annotate4j.core.annotation.FieldPostfix;
 import annotate4j.core.annotation.FieldPrefix;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.dump.OutputStreamBuilder;
+import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
 import java.io.ByteArrayOutputStream;
 
 /**
- * Tests for FieldPrefix/FieldPostfix skipIfFieldNull() handling in OutputStreamBuilder.
- * When a field value is null and skipIfFieldNull() is true (the default), neither the
- * prefix/postfix nor the value must be written; when it is false, the prefix/postfix
- * is written even for a null value.
+ * Tests for FieldPrefix/FieldPostfix handling in OutputStreamBuilder under the issue-12
+ * null contract. Null has no stream representation, so a null field value is rejected
+ * with a FieldWriteException BEFORE any prefix, postfix or value byte is written -
+ * regardless of the skipIfFieldNull() flags, which are inert under this contract (one
+ * uniform documented behavior for every field kind). Non-null values are wrapped into
+ * prefix/postfix as before.
  *
  * @author Eugene Savin
  */
 public class PrefixPostfixTest {
 
     @Test
-    public void testNullStringSkipsPrefixAndPostfixByDefault() throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullStringStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[0],
-                "null string with default skipIfFieldNull must produce no bytes");
+    public void testNullStringRejectedByDefault() throws Exception {
+        // issue 12: a null field value is rejected before any byte is written; previously
+        // the default skipIfFieldNull=true silently wrote no bytes at all, desynchronizing
+        // the loader on every field after this one
+        assertNullRejected(new NullStringStruct(), "s");
     }
 
     @Test
-    public void testNullStringWritesPrefixAndPostfixWhenSkipDisabled() throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullStringNoSkipStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'<', '>'},
-                "null string with skipIfFieldNull=false must produce prefix and postfix only");
+    public void testNullStringRejectedEvenWhenSkipDisabled() throws Exception {
+        // skipIfFieldNull=false can no longer resurrect a null value: prefix/postfix are
+        // never written for a null value because the dump is rejected first
+        assertNullRejected(new NullStringNoSkipStruct(), "s");
     }
 
     @Test
-    public void testNullStringWritesOnlyPrefixWhenPostfixSkips() throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullStringPrefixOnlyStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'<'},
-                "skip flags of prefix and postfix must be honored independently");
+    public void testNullStringRejectedRegardlessOfSkipFlags() throws Exception {
+        assertNullRejected(new NullStringPrefixOnlyStruct(), "s");
     }
 
     @Test
-    public void testNullNestedObjectSkipsPrefixAndPostfixByDefault() throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullInnerStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[0],
-                "null nested object with default skipIfFieldNull must produce no bytes");
+    public void testNullNestedObjectRejectedByDefault() throws Exception {
+        assertNullRejected(new NullInnerStruct(), "inner");
     }
 
     @Test
-    public void testNullNestedObjectWritesPrefixAndPostfixWhenSkipDisabled() throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullInnerNoSkipStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'<', '>'},
-                "null nested object with skipIfFieldNull=false must produce prefix and postfix only");
+    public void testNullNestedObjectRejectedEvenWhenSkipDisabled() throws Exception {
+        assertNullRejected(new NullInnerNoSkipStruct(), "inner");
     }
 
     @Test
@@ -77,12 +70,24 @@ public class PrefixPostfixTest {
     }
 
     @Test
-    public void testNullStringArrayElementSkippedByDefault() throws Exception {
+    public void testNullStringArrayElementRejected() throws Exception {
+        // issue 12: a null String[] element follows the same uniform contract as every
+        // other null - FieldWriteException naming the element; previously it was skipped
+        // silently, shrinking the array on the wire
+        assertNullRejected(new NullArrayElementStruct(), "array[0]");
+    }
+
+    private static void assertNullRejected(Object obj, String fieldPath) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        new OutputStreamBuilder(bos).dump(new NullArrayElementStruct());
-        Assert.assertEquals(bos.toByteArray(), new byte[]{'[', 'a', 0, ']'},
-                "null string array element with default skipIfFieldNull must be skipped entirely; " +
-                        "the non-null element is null-terminated (issue 10)");
+        try {
+            new OutputStreamBuilder(bos).dump(obj);
+            Assert.fail("a null value must be rejected with a FieldWriteException (issue 12)");
+        } catch (FieldWriteException e) {
+            Assert.assertTrue(e.getMessage() != null && e.getMessage().contains(fieldPath),
+                    "the error must name the field path " + fieldPath + ", got: " + e.getMessage());
+        }
+        Assert.assertEquals(bos.size(), 0,
+                "no prefix, postfix or value bytes may be written for a null value");
     }
 
     public static class NullStringStruct {

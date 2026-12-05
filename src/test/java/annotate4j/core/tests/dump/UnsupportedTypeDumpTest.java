@@ -195,12 +195,21 @@ public class UnsupportedTypeDumpTest {
     }
 
     @Test
-    public void testNullNestedStructureStillWritesNothing() throws Exception {
+    public void testNullNestedStructureRejected() throws Exception {
+        // issue 12: null has no stream representation, so a null nested structure is
+        // rejected with a FieldWriteException naming the field; the old behavior (silently
+        // writing zero bytes) desynchronized every field after it on load
         OuterStruct outer = new OuterStruct();
         outer.setInner(null);
-        Assert.assertEquals(dump(outer).length, 0,
-                "a null nested structure writes no bytes (the issue-12 null contract) and"
-                        + " must not be rejected");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try {
+            new OutputStreamBuilder(bos).dump(outer);
+            Assert.fail("a null nested structure must be rejected with a FieldWriteException (issue 12)");
+        } catch (FieldWriteException e) {
+            Assert.assertTrue(e.getMessage() != null && e.getMessage().contains("inner"),
+                    "the error must name the field inner, got: " + e.getMessage());
+        }
+        Assert.assertEquals(bos.size(), 0, "a rejected null nested structure must not write any bytes");
     }
 
     private static void assertNamesFieldAndType(FieldWriteException e, String fieldName, String typeName) {
