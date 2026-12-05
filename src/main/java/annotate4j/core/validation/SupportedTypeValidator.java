@@ -9,6 +9,7 @@ import annotate4j.core.validation.exceptions.*;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,18 +46,41 @@ public class SupportedTypeValidator implements Validator {
     private final Set<Class> processedClasses = new HashSet<Class>();
     private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
     private final Set<Class> inProgressClasses = new HashSet<Class>();
+    /**
+     * The current validation path (issue 02): the classes being validated up the call
+     * stack, in order, with the kind of edge each class was entered through.
+     * {@code mandatoryEdgePath.get(i)} is {@code true} when {@code validationPath.get(i)}
+     * was entered through a mandatory edge — a nested-structure field (read
+     * unconditionally, no presence marker) or a superclass link (superclass fields are
+     * always read). A container edge (a List/Map/array element type) is not mandatory:
+     * an empty container terminates the recursion, so it is a base case.
+     */
+    private final List<Class> validationPath = new ArrayList<Class>();
+    private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
 
 
     @Override
     public void validate(Class clazz) throws ValidationException {
+        validate(clazz, false);
+    }
+
+    private void validate(Class clazz, boolean mandatoryEdge) throws ValidationException {
         if (processedClasses.contains(clazz)) {
             return;
         }
         if (!inProgressClasses.add(clazz)) {
-            // The class is already being validated up the call stack:
-            // a cycle in the type graph, break the recursion.
+            // The class is already being validated up the call stack: a cycle in the type
+            // graph. A cycle made only of mandatory edges has no base case — the loader
+            // would recurse without ever terminating (issue 02) — so it is rejected. A
+            // cycle that passes through a container edge is allowed: an empty container
+            // terminates the recursion at load time.
+            if (mandatoryEdge && isMandatoryCycle(clazz)) {
+                throw new MandatoryRecursionException(describeCycle(clazz));
+            }
             return;
         }
+        validationPath.add(clazz);
+        mandatoryEdgePath.add(mandatoryEdge);
         try {
             doValidate(clazz);
             // Mark the class as processed only after a successful validation,
@@ -64,7 +88,36 @@ public class SupportedTypeValidator implements Validator {
             processedClasses.add(clazz);
         } finally {
             inProgressClasses.remove(clazz);
+            validationPath.remove(validationPath.size() - 1);
+            mandatoryEdgePath.remove(mandatoryEdgePath.size() - 1);
         }
+    }
+
+    /**
+     * True when the cycle that would close by re-entering {@code clazz} consists only of
+     * mandatory edges: every class on the current path above the previous occurrence of
+     * {@code clazz} was itself entered through a mandatory edge (the closing edge is
+     * mandatory by the caller's check). A single container edge on the cycle provides a
+     * base case, so the cycle is not mandatory.
+     */
+    private boolean isMandatoryCycle(Class clazz) {
+        int cycleStart = validationPath.lastIndexOf(clazz);
+        for (int i = cycleStart + 1; i < mandatoryEdgePath.size(); i++) {
+            if (!mandatoryEdgePath.get(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String describeCycle(Class clazz) {
+        StringBuilder cycle = new StringBuilder();
+        int cycleStart = validationPath.lastIndexOf(clazz);
+        for (int i = cycleStart; i < validationPath.size(); i++) {
+            cycle.append(validationPath.get(i).getName()).append(" -> ");
+        }
+        cycle.append(clazz.getName());
+        return cycle.toString();
     }
 
     private void doValidate(Class clazz) throws ValidationException {
@@ -80,11 +133,17 @@ public class SupportedTypeValidator implements Validator {
                 if (supportedClasses.contains(fieldType)) {
                     continue;
                 }
+                // A container element (List/Map/array) is read only when the container is
+                // non-empty, so a container edge may terminate a recursion with an empty
+                // container; a direct nested-structure field is read unconditionally
+                // (issue 02).
+                boolean containerElement = false;
                 if (List.class.isAssignableFrom(fieldType)) {
                     fieldType = ((Class) ((ParameterizedType) field.getGenericType()).getActualTypeArguments()[0]);
                     if (supportedClasses.contains(fieldType)) {
                         continue;
                     }
+                    containerElement = true;
                 }
                 if (Map.class.isAssignableFrom(fieldType)) {
                     ParameterizedType mapType = (ParameterizedType) field.getGenericType();
@@ -97,12 +156,13 @@ public class SupportedTypeValidator implements Validator {
                     if (supportedClasses.contains(fieldType)) {
                         continue;
                     }
+                    containerElement = true;
                 }
                 try {
                     if (log.isLoggable(Level.FINE)) {
                         log.fine("processing class: " + clazz.getName() + ", fieldType: " + fieldType.getName() + ", field: " + field.getName());
                     }
-                    validate(fieldType);
+                    validate(fieldType, !containerElement);
                 } catch (UnsupportedTypeException ute) {
                     if (ute.getTypeName() == null && ute.getFieldName() == null) {
                         throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
@@ -121,7 +181,9 @@ public class SupportedTypeValidator implements Validator {
         }
         if (!(superClass.equals(Object.class))) {
             try {
-                validate(superClass);
+                // superclass fields are read as part of every instance, so the edge to
+                // the superclass is mandatory — it provides no base case (issue 02)
+                validate(superClass, true);
             } catch (UnsupportedTypeException ute) {
                 throw ute;
             } catch (MissingOrderedFieldsException mofe) {

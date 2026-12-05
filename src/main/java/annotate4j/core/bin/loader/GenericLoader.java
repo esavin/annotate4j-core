@@ -45,6 +45,29 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * so that {@code super.clone()} shares the counter across the whole load tree.
      */
     protected final long[] readByteCount = {0};
+    /**
+     * Default value of {@link #maxNestingDepth} (issue 02). 256 nested-structure levels is
+     * far beyond what real binary formats use, yet shallow enough to fail with a managed
+     * {@code FieldReadException} long before the JVM stack is exhausted.
+     */
+    public static final int DEFAULT_MAX_NESTING_DEPTH = 256;
+    /**
+     * The configured nesting-depth limit of this load (issue 02); see
+     * {@link #setMaxNestingDepth(int)}. Clones copy the value at clone time, and clones
+     * are only created during the load, so a limit set on the root loader before the load
+     * applies to the whole load tree.
+     */
+    protected int maxNestingDepth = DEFAULT_MAX_NESTING_DEPTH;
+    /**
+     * Current nesting depth of the load tree (issue 02), shared by every clone of the
+     * tree — one array element, so {@code super.clone()} shares the counter. Incremented
+     * before every nested-structure read (a nested field or a container element of a
+     * structure type) and decremented when the nested load returns; guarded by
+     * {@link #enterNestedStructure(Class)} so a structure that recurses without a base
+     * case fails with a managed {@code FieldReadException} instead of a
+     * {@code StackOverflowError}.
+     */
+    protected final int[] nestingDepth = {0};
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
@@ -255,6 +278,15 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     private Object readClassInstance(Class clazz) throws FieldReadException {
+        enterNestedStructure(clazz);
+        try {
+            return readNestedClassInstance(clazz);
+        } finally {
+            exitNestedStructure();
+        }
+    }
+
+    private Object readNestedClassInstance(Class clazz) throws FieldReadException {
         Object obj;
         try {
             obj = clazz.getDeclaredConstructor().newInstance();
@@ -282,6 +314,48 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
 
         return loader.load();
+    }
+
+    /**
+     * Sets the maximum nesting depth of the load (issue 02): how many nested structures
+     * (nested fields and structure-typed container elements) may be entered, one inside
+     * another, before the load fails with a {@code FieldReadException}. The limit exists
+     * because a recursive structure without a base case would otherwise recurse until a
+     * {@code StackOverflowError} — an {@code Error}, not the declared checked exception.
+     * Set it on the root loader before the load; the whole load tree of clones shares it.
+     *
+     * @param maxNestingDepth the limit, at least 1
+     * @throws IllegalArgumentException if {@code maxNestingDepth} is less than 1
+     */
+    public void setMaxNestingDepth(int maxNestingDepth) {
+        if (maxNestingDepth < 1) {
+            throw new IllegalArgumentException("maxNestingDepth must be at least 1, got " + maxNestingDepth);
+        }
+        this.maxNestingDepth = maxNestingDepth;
+    }
+
+    /**
+     * Enters one nesting level of the load tree (issue 02): the counterpart of
+     * {@link #exitNestedStructure()}. Fails fast with a {@code FieldReadException} when
+     * the configured {@link #maxNestingDepth} is already reached, so a structure that
+     * recurses without a base case (or an input that nests deeper than the configured
+     * limit) ends with a managed checked exception instead of a {@code StackOverflowError}.
+     */
+    protected void enterNestedStructure(Class clazz) throws FieldReadException {
+        if (nestingDepth[0] >= maxNestingDepth) {
+            throw new FieldReadException("Maximum nesting depth " + maxNestingDepth
+                    + " exceeded while reading nested structure " + clazz.getName()
+                    + ": either the structure recurses without a base case or the input"
+                    + " nests deeper than the configured limit (see setMaxNestingDepth)");
+        }
+        nestingDepth[0]++;
+    }
+
+    /**
+     * Leaves one nesting level entered with {@link #enterNestedStructure(Class)}.
+     */
+    protected void exitNestedStructure() {
+        nestingDepth[0]--;
     }
 
     /**
@@ -721,7 +795,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * <li>{@code methodsByField} / {@code skipBytesForField} — the per-instance caches of
      * issue 08 are shared across the load tree: all clones belong to one single-threaded
      * load, and sharing lets nested structures and container elements reuse setter and
-     * annotation lookups resolved by sibling loaders.</li>
+     * annotation lookups resolved by sibling loaders;</li>
+     * <li>{@code nestingDepth} / {@code readByteCount} — the nesting-depth guard of issue
+     * 02 and the progress counter of issue 01 measure the whole load tree, so every clone
+     * shares the same counter arrays.</li>
      * </ul>
      * {@code injectedVariable} is NOT shared (issue 13): the clone receives a copy
      * ({@code new HashMap<>(injectedVariable)}), so the child loader sees every value its

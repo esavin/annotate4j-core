@@ -99,6 +99,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
     Object parent = null;
     CountingInputStream countingStream;
     protected final long[] readByteCount = {0};
+    public static final int DEFAULT_MAX_NESTING_DEPTH = 256;
+    protected int maxNestingDepth = DEFAULT_MAX_NESTING_DEPTH;
+    protected final int[] nestingDepth = {0};
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
@@ -241,6 +244,28 @@ counter over a raw `DataInput`: every read operation of the loader tree accumula
 it consumes into that shared `long[1]` field (`super.clone()` keeps the reference, so all
 clones of one load tree update the same counter), and two unknown (-1) positions are never
 mistaken for a zero-byte read.
+
+Nesting-depth guard (issue 02): every nested-structure read — a nested field via
+`readClassInstance(Field)` and every structure-typed container element via
+`readContainerEntry` — passes through `GenericLoader.enterNestedStructure(Class)` /
+`exitNestedStructure()` (the latter in a `finally`, so the depth stays exact on failures).
+`enterNestedStructure` compares the shared `nestingDepth` counter (a `int[1]` field shared
+by `super.clone()`, like `readByteCount`) with `maxNestingDepth` and fails fast with
+`FieldReadException("Maximum nesting depth ... exceeded while reading nested structure ...")`
+before the nested load starts: a structure that recurses without a base case (a mandatory
+field of its own type reads no bytes before recursing) or an input that nests pathologically
+deep ends with the declared checked exception instead of a `StackOverflowError`. The limit
+is configured with `setMaxNestingDepth(int)` on the root loader before the load (values
+below 1 are rejected with `IllegalArgumentException`); clones copy the value at clone time,
+so a limit set before the load applies to the whole load tree. The default is
+`DEFAULT_MAX_NESTING_DEPTH` (256) — far beyond what real formats nest, yet shallow enough
+to fail while the JVM stack is intact. The `InputStreamLoader` class-switch recursion
+(`loader.load(inheritor, instance)`) is wrapped in the same enter/exit pair, so a
+pathological `ClassSwitcher` that keeps selecting new inheritors without consuming input is
+bounded as well. The validator rejects the static part of the problem up front — a type
+graph cycle made only of mandatory edges has no base case (see
+[Structure Validation Design](./02-structure-validation.md)) — and the depth guard is the
+runtime safety net for everything the static check can not see.
 
 ### Class switching
 **File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
@@ -389,6 +414,14 @@ defaults.
   (issue 01 — such a zero-width element never reaches the end of stream, so the container
   would otherwise grow until the heap is exhausted); progress over a raw `DataInput` is
   measured by the shared `readByteCount` counter of the loader tree.
+- **Bounded nesting instead of an unbounded Java recursion (issue 02)** — every
+  nested-structure read is depth-counted against a configurable `maxNestingDepth`
+  (default 256), and exceeding it raises the declared checked `FieldReadException` instead
+  of a `StackOverflowError`. There is no presence marker for nullable/conditional nested
+  links in the annotation model, so a direct nested-structure field is always read
+  unconditionally — a recursion through such a field has no base case and is additionally
+  rejected statically by the validator; recursion through a container stays legal because an
+  empty container terminates it, and the depth limit bounds it dynamically.
 - **Loader ↔ dumper symmetry (issue 10)** — `load(dump(x))` must reproduce `x` for every
   supported field type. The dumper therefore writes the terminator the loader expects
   (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`

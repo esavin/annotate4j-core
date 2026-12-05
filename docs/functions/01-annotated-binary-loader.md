@@ -53,6 +53,15 @@ injects the values through the JavaBean setters.
   and `clone()` delegates to `super.clone()`, so the clone keeps the runtime class of the
   loader — a subclass with overridden read methods also handles the nested structures
   (issue 11).
+- Nesting depth limit (issue 02): a structure that recurses without a base case (e.g. a
+  mandatory field of its own type) or an input that nests pathologically deep fails with a
+  managed `FieldReadException` naming the limit ("Maximum nesting depth ... exceeded")
+  instead of a `StackOverflowError`. The limit is configurable with
+  `setMaxNestingDepth(int)` on the root loader before the load
+  (`IllegalArgumentException` for a value below 1); the default is
+  `GenericLoader.DEFAULT_MAX_NESTING_DEPTH` (256). The whole loader clone tree of one load
+  shares the depth counter, and the guard also covers the recursion of a `ClassSwitcher`
+  that keeps selecting new inheritors.
 - Variable injection: a field annotated with `Inject` (`String fieldName()`) pulls the value
   from a getter of the current instance (or from an already injected map) and re-injects it into
   nested instances. `Inject` is `@Repeatable(InjectContainer.class)`, so one field can carry
@@ -123,6 +132,22 @@ Usage (entry point is the concrete loader; the root object must exist before loa
 InputStreamLoader loader = new InputStreamLoader(inputStream, structureInstance);
 Object structure = loader.load();
 ```
+
+An optional nesting-depth limit can be set on the root loader before the load (issue 02);
+without it the default `GenericLoader.DEFAULT_MAX_NESTING_DEPTH` (256) applies:
+
+```java
+loader.setMaxNestingDepth(512);
+```
+
+Every nested-structure read (a nested field or a structure-typed container element) goes
+through `GenericLoader.enterNestedStructure(Class)` / `exitNestedStructure()`: the shared
+`nestingDepth` counter is incremented on enter and fails fast with
+`FieldReadException("Maximum nesting depth ... exceeded while reading nested structure ...")`
+once `maxNestingDepth` levels are already open, so a recursive structure without a base
+case ends with the declared checked exception instead of a `StackOverflowError`. The
+`InputStreamLoader` class-switch path (`loader.load(inheritor, instance)`) is guarded by
+the same counter.
 
 `InputStreamLoader.readField(Field f)` dispatches in this order: `readNumber(...)` (`null` means
 the type is not numeric and falls through silently), `readContainer(f)` (array, `List`, `Map` or

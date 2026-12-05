@@ -5,6 +5,7 @@ import annotate4j.core.tests.validation.data.staticstate.InvalidFloatStructure;
 import annotate4j.core.tests.validation.data.staticstate.SelfReferencingStructure;
 import annotate4j.core.validation.Validator;
 import annotate4j.core.validation.ValidatorImpl;
+import annotate4j.core.validation.exceptions.MandatoryRecursionException;
 import annotate4j.core.validation.exceptions.UnsupportedTypeException;
 import annotate4j.core.validation.exceptions.ValidationException;
 import org.testng.annotations.Test;
@@ -38,12 +39,16 @@ public class SupportedTypeValidatorStateTest {
     }
 
     @Test
-    public void testSelfReferencingStructureDoesNotRecurseInfinitely() throws ValidationException {
+    public void testSelfReferencingStructureDoesNotRecurseInfinitely() {
+        // Issue 02 changed the contract: a mandatory self-referencing field has no base
+        // case, so the validator now rejects the structure with a managed
+        // MandatoryRecursionException instead of accepting it. The issue 04 guarantee is
+        // preserved and pinned here: validation of a cyclic type graph terminates with a
+        // managed ValidationException — never a StackOverflowError — and the rejection is
+        // stable on repeated validation (a failed validation is not remembered as passed).
         Validator validator = new ValidatorImpl();
-        // Must terminate and pass: the cyclic type graph is handled.
-        validator.validate(SelfReferencingStructure.class);
-        // Repeated validation of a valid class is stable as well.
-        validator.validate(SelfReferencingStructure.class);
+        expectMandatoryRecursion(validator, SelfReferencingStructure.class);
+        expectMandatoryRecursion(validator, SelfReferencingStructure.class);
     }
 
     private static void expectUnsupportedType(Validator validator, Class clazz) throws ValidationException {
@@ -52,6 +57,18 @@ public class SupportedTypeValidatorStateTest {
             fail("Expected UnsupportedTypeException for " + clazz.getName());
         } catch (UnsupportedTypeException expected) {
             // expected
+        }
+    }
+
+    private static void expectMandatoryRecursion(Validator validator, Class clazz) {
+        try {
+            validator.validate(clazz);
+            fail("Expected MandatoryRecursionException for " + clazz.getName());
+        } catch (MandatoryRecursionException expected) {
+            // expected
+        } catch (ValidationException e) {
+            fail("Expected MandatoryRecursionException for " + clazz.getName()
+                    + ", got " + e.getClass().getName());
         }
     }
 }

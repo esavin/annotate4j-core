@@ -56,12 +56,23 @@ type the engine can read.
     private final Set<Class> processedClasses = new HashSet<Class>();
     private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
     private final Set<Class> inProgressClasses = new HashSet<Class>();
+    private final List<Class> validationPath = new ArrayList<Class>();
+    private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
 ```
 All validation state is per instance (`ValidatorImpl` creates a new `SupportedTypeValidator`
 per `validate()` call), so nothing is shared between validations or retained by the JVM. A
 class is added to `processedClasses` only after a successful validation, and
-`inProgressClasses` (add on enter, remove in `finally`) breaks recursion over cyclic type
-graphs such as a class containing a field of its own type.
+`inProgressClasses` (add on enter, remove in `finally`) detects cycles in the type graph.
+When a cycle is detected, the parallel stacks `validationPath` / `mandatoryEdgePath` decide
+what it means (issue 02): every path entry records whether the class was entered through a
+mandatory edge — a nested-structure field (read unconditionally; the annotation model has no
+presence marker for nullable/conditional links) or a superclass link (superclass fields are
+always read) — or through a container edge (a `List`/`Map`/array element type). A cycle made
+only of mandatory edges (`isMandatoryCycle`) has no base case: loading it would recurse
+without ever consuming a terminating empty container, so it is rejected with
+`MandatoryRecursionException` carrying the cycle path (`describeCycle`, e.g. `A -> B -> A`).
+A cycle that crosses at least one container edge is allowed — an empty container is the base
+case that terminates the recursion at load time.
 For a `List` field the element type is extracted from the `ParameterizedType`, for a `Map` field
 both key and value types are extracted and each is checked by
 `validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
@@ -141,7 +152,8 @@ This method is documented in the class Javadoc as the extension point for custom
 `GetterNotFoundException`, `InheritanceException`, `AmbiguousContainerSizeValueException`,
 `MissingContainerSizeException`, `AmbiguousUntilEofException`,
 `MissingContainerSizeFieldException`, `WrongContainerSizeTypeException`,
-`CounterFieldNotInitializedException`, `ValidationInstantiationException` and
+`CounterFieldNotInitializedException`, `MandatoryRecursionException`,
+`ValidationInstantiationException` and
 `ValidationIllegalAccessException`.
 
 ## Design Decisions
@@ -154,9 +166,20 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Memoisation for cyclic/large hierarchies** — per-instance `processedClasses` /
   `supportedClasses` sets in `SupportedTypeValidator` (a class is memoised only after a
   successful validation, so a failed validation fails again on retry) with a separate
-  `inProgressClasses` set breaking infinite recursion over self-referencing classes; instance
+  `inProgressClasses` set detecting cycles in the type graph; instance
   sets in `OrderedFieldValidator` / `DuplicateFieldOrderIndexValidator` do the same for the
   other traversals.
+- **Mandatory cycles rejected, container cycles allowed (issue 02)** — before issue 02 any
+  detected cycle simply broke the validation recursion, so a structure like
+  `class SelfOnly { @FieldOrder(index = 1) SelfOnly next; }` validated successfully and then
+  recursed until `StackOverflowError` at load time. The loader reads a nested-structure
+  field unconditionally (there is no presence marker for nullable links), so a cycle made
+  only of such mandatory edges (plus superclass links, whose fields are always read) can
+  never terminate and is rejected with `MandatoryRecursionException`; a cycle crossing a
+  container edge keeps a base case — an empty container — and stays legal. The static check
+  is paired with the loader's runtime `maxNestingDepth` guard (see
+  [Binary Loading Architecture Design](./01-binary-loading-architecture.md)), which bounds
+  the recursions static analysis can not see.
 - **Reflection-only, instantiate-to-inspect** — `HasSubclass` implementations are instantiated
   to enumerate alternates, which is why validation requires accessible no-argument constructors
   (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).
@@ -173,6 +196,7 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter presence/visibility/type
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size metadata
 - src/main/java/annotate4j/core/validation/exceptions/WrongContainerSizeTypeException.java - non-numeric container size type/getter
+- src/main/java/annotate4j/core/validation/exceptions/MandatoryRecursionException.java - mandatory type-graph cycle without a base case
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/main/java/annotate4j/core/validation/exceptions/ValidationInstantiationException.java - instantiation failure
 - src/main/java/annotate4j/core/validation/exceptions/ValidationIllegalAccessException.java - access failure
@@ -181,5 +205,5 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 
 ---
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core, annotate4j.core.validation*

@@ -3,8 +3,11 @@ package annotate4j.core.tests.validation.data.staticstate;
 import annotate4j.core.bin.annotation.FieldOrder;
 
 /**
- * Valid structure containing a field of its own type.
- * Used to verify that validation of a cyclic type graph terminates.
+ * Structure containing a mandatory field of its own type — a recursion without a base
+ * case. Used to verify that validation of a cyclic type graph terminates with a managed
+ * exception: since issue 02 the validator rejects the structure with
+ * {@code MandatoryRecursionException} (before issue 02 it passed validation, and loading
+ * it recursed until {@code StackOverflowError}).
  * <p/>
  * Intentionally not annotated with {@code CauseException}, so it is not picked up
  * by {@code ValidatorTest} scanning the {@code data} directory.

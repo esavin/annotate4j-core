@@ -198,7 +198,15 @@ public class InputStreamLoader extends GenericLoader {
             }
             CastHelper castHelper = new CastHelperImpl();
             castHelper.cast(instance, inheritor);
-            inheritor = loader.load(inheritor, instance);
+            // a class switch recurses into load() without consuming input first: guard it
+            // with the same nesting-depth limit (issue 02), so a pathological switcher
+            // can not recurse until a StackOverflowError either
+            enterNestedStructure(inheritor.getClass());
+            try {
+                inheritor = loader.load(inheritor, instance);
+            } finally {
+                exitNestedStructure();
+            }
             return inheritor;
         }
         return instance;

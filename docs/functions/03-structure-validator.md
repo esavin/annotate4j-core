@@ -18,6 +18,12 @@ is reported as a `ValidationException` subtype from
   itself supported, such as `String[]`), `List` of a supported type, `Map` whose key
   and value types are both supported, or a nested annotated
   class; a class hierarchy without any ordered field fails with `MissingOrderedFieldsException`.
+  A type graph cycle made only of mandatory edges — nested-structure fields, which are read
+  unconditionally (there is no presence marker for nullable links), and superclass links —
+  has no base case, so loading such a structure would never terminate: it is rejected with
+  `MandatoryRecursionException` naming the cycle (issue 02). A cycle that passes through a
+  container edge (a `List`/`Map`/array element type) is allowed: an empty container is a
+  valid base case.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
@@ -94,5 +100,5 @@ The TestNG test `ValidatorTest` reads every class in the `data` packages of
 declared on the sample class is the exception actually thrown.
 
 ---
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core, annotate4j.core.validation*
