@@ -150,15 +150,26 @@ cached as a `null` value and `getSkipBytes` guards the lookup with
 distinguishable and a missing annotation costs one lookup per field. A non-zero `value()` is
 returned as-is, otherwise the getter
 `ReflectionHelper.getGetter(instance.getClass(), fieldName())` is invoked and its numeric result is
-used; a missing getter or a non-numeric value yields `0`, while a failing getter invocation is
-wrapped in a `FieldReadException`.
+used. A broken counter configuration is an error, not a silent zero skip (issue 10): a missing
+getter, a non-numeric value and a negative count (literal or resolved, after the unsigned-byte
+reinterpretation) are rejected with a `FieldReadException`, and a failing getter invocation is
+wrapped in one too; `OutputStreamBuilder.getSkipBytes` applies the same rules with a
+`FieldWriteException`, so the two sides can never disagree on the padding width.
 `InputStreamLoader.readField` applies the result at the very start of the method:
 ```java
 int skipBytes = getSkipBytes(f);
 if (skipBytes > 0) {
-    in.skipBytes(skipBytes);
+    skipFully(skipBytes);
 }
 ```
+`skipFully(int skipBytes)` (issue 10) guarantees the exact skip: `DataInput.skipBytes()` may
+legally return less than requested — including `0` — even when data is available, so the loop
+repeats `in.skipBytes(remaining)` until the count is consumed and reads and discards one byte
+(`in.readByte()`) when a skip makes no progress; an end of stream inside the padding raises an
+`EOFException`, which `readField` wraps into a stream-EOF-marked `FieldReadException` — a
+truncated padding is always an error, even in front of an until-EOF or zero-length container
+that would otherwise terminate "successfully" on the untouched padding bytes. Every skipped or
+discarded byte is counted into `readByteCount`, preserving the issue-01 zero-progress accounting.
 
 `readContainer(Field f)` dispatches on the field type: `java.util.List` → `readList`, array →
 `readArray`, `String.class` → `readString`, `java.util.Map` → `readMap`; anything else returns

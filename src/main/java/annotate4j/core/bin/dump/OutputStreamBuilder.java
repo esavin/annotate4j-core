@@ -321,12 +321,27 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         }
     }
 
+    /**
+     * Resolves the number of padding bytes for a {@code @SkipBytes} field with the same
+     * rules as {@code GenericLoader.getSkipBytes} (issue 10): the literal {@code value()}
+     * wins, otherwise the counter field named by {@code fieldName()} supplies the count
+     * (with the unsigned-byte reinterpretation of a negative value in the byte range). A
+     * broken counter configuration — a missing getter, a non-numeric value — and a
+     * negative count (literal or resolved) are configuration errors rejected with a
+     * {@link FieldWriteException}, not silently degraded to a zero skip, so the dumper and
+     * the loader can never disagree on the padding width.
+     */
     private int getSkipBytes(Field f) throws FieldWriteException {
         SkipBytes sb = AnnotationHelper.getAnnotationOrNull(f, SkipBytes.class);
         if (sb == null) {
             return 0;
         }
         if (sb.value() != 0) {
+            if (sb.value() < 0) {
+                throw new FieldWriteException("Negative @SkipBytes value " + sb.value()
+                        + " on field " + f.getName() + " in class " + instance.getClass().getName()
+                        + ": a skip count must not be negative");
+            }
             return sb.value();
         }
 
@@ -339,7 +354,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         try {
             getter = ReflectionHelper.getGetter(instance.getClass(), counterFieldName);
         } catch (NoSuchMethodException e) {
-            return 0;
+            throw new FieldWriteException("Can not find getter for the @SkipBytes counter field "
+                    + counterFieldName + " of field " + f.getName() + " in class "
+                    + instance.getClass().getName(), e);
         }
 
         Object o;
@@ -357,9 +374,18 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 // same unsigned-byte reinterpretation as in GenericLoader.getSkipBytes
                 return l & 0xFF;
             }
+            if (l < 0) {
+                throw new FieldWriteException("Negative skip count " + l + " resolved from the"
+                        + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
+                        + " in class " + instance.getClass().getName()
+                        + ": a skip count must not be negative");
+            }
             return l;
         }
-        return 0;
+        throw new FieldWriteException("The @SkipBytes counter field " + counterFieldName
+                + " of field " + f.getName() + " in class " + instance.getClass().getName()
+                + " is " + (o == null ? "null" : "a " + o.getClass().getName())
+                + ", not a java.lang.Number");
     }
 
     private void writePrefix(Field f, boolean fieldIsNull) throws IOException {

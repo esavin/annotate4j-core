@@ -50,7 +50,9 @@ structure read with the loader can be written back in the same layout.
   Until-EOF containers have no declared size and are written as-is.
 - A field annotated with `SkipBytes` is preceded by the configured number of zero bytes (the
   literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
-  mirroring the loader's skip.
+  mirroring the loader's skip. The dynamic-count rules are the loader's rules (issue 10): a
+  negative count (literal or resolved), a missing counter getter and a non-numeric counter
+  value are rejected with a `FieldWriteException`, never silently degraded to a zero skip.
 - Nested annotated objects are written recursively through `writeClassInstance`.
 - Unsupported values are never written as zero bytes (issue 07): a field whose declared type
   is a scalar with no stream representation (`boolean`/`char`/`float`/`double` and their
@@ -160,7 +162,11 @@ arrays raise `FieldWriteException` — loud rejection instead of a silent zero-b
 `SkipBytes` is honored on dump: `writeSkipBytes(Field f)` resolves the annotation exactly
 like the loader (non-zero `value()` wins, otherwise the getter named by `fieldName()`,
 with the same unsigned-byte reinterpretation of a negative counter) and writes that many
-zero bytes before the field value, so a padded field round-trips.
+zero bytes before the field value, so a padded field round-trips. The error rules match
+the loader too (issue 10): `getSkipBytes(Field f)` rejects a negative literal or resolved
+count, a missing counter getter and a non-numeric counter value with a
+`FieldWriteException`, so the dumper and the loader can never disagree on the padding
+width.
 
 Round-trip symmetry and the remaining asymmetry: with the encoding, terminator, `Map`,
 `long[]`, object-array and `SkipBytes` support above, `load(dump(x))` reproduces `x` for

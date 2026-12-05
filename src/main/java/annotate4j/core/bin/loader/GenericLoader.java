@@ -578,6 +578,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
             return 0;
         }
         if (sb.value() != 0) {
+            if (sb.value() < 0) {
+                throw new FieldReadException("Negative @SkipBytes value " + sb.value()
+                        + " on field " + f.getName() + " in class " + instance.getClass().getName()
+                        + ": a skip count must not be negative");
+            }
             return sb.value();
         }
 
@@ -586,11 +591,16 @@ public abstract class GenericLoader implements Loader, Cloneable {
             return 0;
         }
 
+        // a broken counter configuration is an error, not a silent zero skip (issue 10):
+        // the dumper applies the same rules, so the two sides can not disagree on the
+        // padding width
         Method getter;
         try {
             getter = ReflectionHelper.getGetter(instance.getClass(), counterFieldName);
         } catch (NoSuchMethodException e) {
-            return 0;
+            throw new FieldReadException("Can not find getter for the @SkipBytes counter field "
+                    + counterFieldName + " of field " + f.getName() + " in class "
+                    + instance.getClass().getName(), e);
         }
 
         Object o;
@@ -609,9 +619,18 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 // same unsigned-byte reinterpretation as in getContainerReadSpec
                 return l & 0xFF;
             }
-            return n.intValue();
+            if (l < 0) {
+                throw new FieldReadException("Negative skip count " + l + " resolved from the"
+                        + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
+                        + " in class " + instance.getClass().getName()
+                        + ": a skip count must not be negative");
+            }
+            return l;
         }
-        return 0;
+        throw new FieldReadException("The @SkipBytes counter field " + counterFieldName
+                + " of field " + f.getName() + " in class " + instance.getClass().getName()
+                + " is " + (o == null ? "null" : "a " + o.getClass().getName())
+                + ", not a java.lang.Number");
     }
 
 

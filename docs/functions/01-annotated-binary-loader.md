@@ -90,7 +90,13 @@ injects the values through the JavaBean setters.
   advance the stream by that many bytes before the value is read. The count comes from
   `SkipBytes.value()` (a non-zero literal), or, when `value()` is `0`, from the getter of the
   field named by `SkipBytes.fieldName()` (`String fieldName() default ""`,
-  `int value() default 0`); only positive counts are applied.
+  `int value() default 0`). The skip is exact (issue 10): the loader loops until precisely
+  the configured number of bytes is consumed, falling back to reading and discarding a byte
+  when the stream's `skip()` legally answers `0`, and an end of stream inside the padding
+  always fails the load with a stream-EOF-marked `FieldReadException` — even in front of an
+  until-EOF or zero-length container. A negative count (literal or resolved) and a broken
+  counter configuration (missing getter, non-numeric value) are rejected with a
+  `FieldReadException` instead of silently degrading to a zero skip.
 - Dynamic subclass selection after the fields of a structural class are read: if the class
   implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), the recorded field
   values are used to obtain the concrete
@@ -282,14 +288,22 @@ shares across the whole load tree — so over a raw `DataInput`, where `streamPo
 returns -1, two unknown positions are never mistaken for a zero-byte read.
 
 Skipping is resolved per field by `GenericLoader.getSkipBytes(Field f)`, called at the start of
-`InputStreamLoader.readField` and applied with `in.skipBytes(skipBytes)` only when the result is
-greater than zero. The annotation itself is cached in the per-instance
+`InputStreamLoader.readField` and applied with `skipFully(skipBytes)` only when the result is
+greater than zero. `skipFully` (issue 10) loops on `in.skipBytes(remaining)` until exactly the
+requested number of bytes is consumed — a single `skipBytes` call may legally skip fewer,
+including `0` — and reads and discards one byte when a skip makes no progress; an end of
+stream inside the padding raises an `EOFException`, which `readField` wraps into a
+stream-EOF-marked `FieldReadException`, so a truncated padding is always an error. Every
+skipped or discarded byte is counted into `readByteCount`. The annotation itself is cached in
+the per-instance
 `GenericLoader.skipBytesForField` map (`Map<Field, SkipBytes>`); a field without the annotation is
 cached as a `null` value and a `containsKey` test distinguishes "not looked up yet" from "no
 annotation", so the lookup costs one reflection call per field and yields `0`. A non-zero
 `SkipBytes.value()` wins; `0` falls back to the getter of `fieldName()`, whose numeric result is
 used as the count (a negative value in the range -1 to -255 is likewise reinterpreted as an
-unsigned byte with `l & 0xFF`).
+unsigned byte with `l & 0xFF`). A negative literal or resolved count, a missing counter getter
+and a non-numeric counter value are configuration errors rejected with a `FieldReadException`
+(issue 10) — never a silent zero skip; the dumper applies the same rules.
 
 Endianness is decided per field in `GenericLoader.readContainerEntry` and
 `InputStreamLoader.readField` by testing `f.getDeclaredAnnotation(LittleEndian.class)`

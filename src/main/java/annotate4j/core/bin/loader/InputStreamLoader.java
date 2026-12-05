@@ -69,10 +69,7 @@ public class InputStreamLoader extends GenericLoader {
         try {
             int skipBytes = getSkipBytes(f);
             if (skipBytes > 0) {
-                // count the actually skipped bytes (issue 01): skipBytes may skip fewer at
-                // the end of the stream, and only real progress may pass the zero-progress
-                // check of the until-EOF container loops
-                readByteCount[0] += in.skipBytes(skipBytes);
+                skipFully(skipBytes);
             }
             boolean b = false;
             try {
@@ -110,6 +107,38 @@ public class InputStreamLoader extends GenericLoader {
 
     }
 
+
+    /**
+     * Skips EXACTLY {@code skipBytes} bytes of the stream (issue 10).
+     * {@code DataInput.skipBytes()} may legally return less than requested — including
+     * {@code 0} — even when data is still available (an {@code InputStream} is allowed to
+     * answer {@code skip()} with {@code 0}), so a single call can not be trusted: the loop
+     * skips until the exact count is consumed and falls back to reading and discarding one
+     * byte when a skip makes no progress. An end of stream inside the padding raises an
+     * {@code EOFException} — the caller wraps it into a {@code FieldReadException} with the
+     * stream-EOF marker, so a truncated padding is always an error, even in front of an
+     * until-EOF or zero-length container that would otherwise terminate "successfully" on
+     * the untouched padding bytes. Every skipped or discarded byte is counted into
+     * {@code readByteCount} (issue 01): only real progress may pass the zero-progress check
+     * of the until-EOF container loops.
+     */
+    private void skipFully(int skipBytes) throws IOException {
+        int remaining = skipBytes;
+        while (remaining > 0) {
+            int skipped = in.skipBytes(remaining);
+            if (skipped > 0) {
+                readByteCount[0] += skipped;
+                remaining -= skipped;
+                continue;
+            }
+            // skipBytes made no progress: a legal InputStream.skip() may return 0 even
+            // when data is available — read and discard one byte instead (readByte
+            // raises the EOFException when the stream is genuinely exhausted)
+            in.readByte();
+            readByteCount[0]++;
+            remaining--;
+        }
+    }
 
     public Object load() throws FieldReadException {
 
