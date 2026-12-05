@@ -98,7 +98,11 @@ injects the values through the JavaBean setters.
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation), and a key with no matching setter on the
   target class is skipped with a `WARNING` naming the field instead of failing the load
-  (issue 13).
+  (issue 13). When several assignable setters remain and none is the most specific (their
+  parameter types are incomparable, e.g. `Serializable` vs `Comparable` for a `String`
+  value), the injection fails with a `ResolveException` naming the field and listing the
+  candidate signatures instead of invoking an arbitrary overload — the reflection order of
+  `Class.getMethods()` is not a contract (issue 27).
 - Byte skipping before a field is read: a field annotated with `SkipBytes` makes the loader
   advance the stream by that many bytes before the value is read. The count comes from
   `SkipBytes.value()` (a non-zero literal), or, when `value()` is `0`, from the getter of the
@@ -396,7 +400,12 @@ resolves the setter for each key by exact value type first, then by scanning the
 setters of that name for an assignable parameter type (boxed for primitives), preferring the most
 specific match; a key with no matching setter — a target class is not required to implement a
 setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
-naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13).
+naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13). If several
+assignable candidates remain and none of them is the most specific (incomparable parameter
+types, e.g. `Serializable` and `Comparable` both accepting a `String` value),
+`findInjectionSetter` throws a `ResolveException` naming the field and listing the sorted
+candidate signatures instead of picking the first candidate reported by `Class.getMethods()`,
+whose order is not a contract (issue 27).
 
 Only field-level annotations are read: `AnnotationHelper.getAnnotationOrNull(Field, Class)`
 inspects the field itself, so annotating setters/getters has no effect.

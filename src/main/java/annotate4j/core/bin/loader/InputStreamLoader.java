@@ -295,28 +295,76 @@ public class InputStreamLoader extends GenericLoader {
      * one-argument setter whose parameter type the value is assignable to (primitive
      * parameters are compared by their boxed types). Returns {@code null} when no setter
      * matches.
+     *
+     * <p>When several assignable candidates remain and none of them is the most specific
+     * (their parameter types are incomparable — e.g. {@code Serializable} and
+     * {@code Comparable} both accept a {@code String}), the choice between them would
+     * depend on the {@code Class.getMethods()} order, which is not a contract: the same
+     * input could reach a different overload on another JDK. Such an ambiguity is
+     * rejected with a {@code ResolveException} naming the field and listing the
+     * candidate signatures (sorted, so the message itself is deterministic) instead of
+     * invoking an arbitrary overload (issue 27).
      */
-    private static Method findInjectionSetter(Class<?> clazz, String fieldName, Class<?> valueClass) {
+    private static Method findInjectionSetter(Class<?> clazz, String fieldName, Class<?> valueClass)
+            throws ResolveException {
         String setterName = ReflectionHelper.getSetterName(fieldName);
         try {
             return clazz.getMethod(setterName, valueClass);
         } catch (NoSuchMethodException e) {
             // no exact match: scan the setters by name below
         }
-        Method best = null;
+        List<Method> candidates = new ArrayList<>();
         for (Method method : clazz.getMethods()) {
             if (!method.getName().equals(setterName) || method.getParameterCount() != 1) {
                 continue;
             }
-            Class<?> parameterType = wrap(method.getParameterTypes()[0]);
-            if (!parameterType.isAssignableFrom(wrap(valueClass))) {
-                continue;
-            }
-            if (best == null || wrap(best.getParameterTypes()[0]).isAssignableFrom(parameterType)) {
-                best = method;
+            if (wrap(method.getParameterTypes()[0]).isAssignableFrom(wrap(valueClass))) {
+                candidates.add(method);
             }
         }
-        return best;
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        // the most specific candidates: a candidate is dropped when another candidate's
+        // parameter type is a strict subtype of its own; candidates with equal (boxed)
+        // parameter types — e.g. a generic setter and its bridge method — count once
+        List<Method> mostSpecific = new ArrayList<>();
+        for (Method candidate : candidates) {
+            Class<?> candidateType = wrap(candidate.getParameterTypes()[0]);
+            boolean lessSpecific = false;
+            boolean duplicate = false;
+            for (Method other : candidates) {
+                if (other == candidate) {
+                    continue;
+                }
+                Class<?> otherType = wrap(other.getParameterTypes()[0]);
+                if (candidateType.isAssignableFrom(otherType)) {
+                    if (!candidateType.equals(otherType)) {
+                        lessSpecific = true;
+                        break;
+                    }
+                    // same boxed parameter type reported twice: keep the first only
+                    if (candidates.indexOf(other) < candidates.indexOf(candidate)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+            }
+            if (!lessSpecific && !duplicate) {
+                mostSpecific.add(candidate);
+            }
+        }
+        if (mostSpecific.size() == 1) {
+            return mostSpecific.get(0);
+        }
+        List<String> signatures = new ArrayList<>();
+        for (Method method : mostSpecific) {
+            signatures.add(method.toString());
+        }
+        Collections.sort(signatures);
+        throw new ResolveException("Ambiguous injection of field '" + fieldName + "' into class "
+                + clazz.getName() + ": value of type " + valueClass.getName() + " is assignable to "
+                + "several setters and none of them is the most specific: " + signatures);
     }
 
     private static Class<?> wrap(Class<?> type) {
