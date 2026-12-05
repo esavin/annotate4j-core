@@ -240,6 +240,13 @@ A sized `List`/`Map` is only subject to the limit: it grows element by element, 
 paid for with bytes of the stream, so a hostile count can not exhaust the heap there and
 every previously readable size stays readable.
 
+`GenericLoader.getContainerSize(Field f)` is a `@Deprecated` source-compatibility bridge
+for loader subclasses written against the earlier API: `annotate4j-classfile`'s
+`EntrySizeSupportLoader`, the one subclass of this loader outside the project, overrides
+`readList` and resolves the size with it. The bridge returns the numeric size of a sized
+container and the former `Long.MAX_VALUE` sentinel for an until-EOF one; new code uses
+`getContainerReadSpec(Field)`, which separates the mode from the size.
+
 Every nested-structure read (a nested field or a structure-typed container element) goes
 through `GenericLoader.enterNestedStructure(Class)` / `exitNestedStructure()`: the shared
 `nestingDepth` counter is incremented on enter and fails fast with

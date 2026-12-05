@@ -322,6 +322,11 @@ fails the load, and a sized array with that size is still rejected by the
 `> Integer.MAX_VALUE` check. A container field without the annotation fails fast with
 a `FieldReadException` naming the field and the annotation alternatives (issue 14 — the
 validator rejects such structures up front with `MissingContainerSizeException`).
+`getContainerSize(Field f)` is a `@Deprecated` bridge onto `getContainerReadSpec`, kept for
+the loader subclass of annotate4j-classfile (`EntrySizeSupportLoader` overrides `readList`
+and calls it): it returns the numeric size of a sized container and `Long.MAX_VALUE` for an
+until-EOF one — the sentinel of the earlier API. Removing it in issue 04 broke that project
+against the current source; new code uses `getContainerReadSpec`.
 `readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
 `FieldReadException` before any array is allocated (and, through the allocation guards
 above, a length the JVM refuses or an array that can not fit the maximum heap), and handles the `UNTIL_EOF` mode by

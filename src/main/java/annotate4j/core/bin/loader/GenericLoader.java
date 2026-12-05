@@ -766,6 +766,32 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     /**
+     * The resolved numeric size of a sized container field.
+     *
+     * <p>Kept only as a source-compatibility bridge for loader subclasses written against
+     * the earlier API — {@code annotate4j-classfile}'s {@code EntrySizeSupportLoader}, the
+     * one subclass of this loader outside the project, overrides {@code readList} and calls
+     * this method, so removing it (issue 04) silently broke that project against the
+     * current source. Since issue 04 the numeric size alone does not describe a container:
+     * use {@link #getContainerReadSpec(Field)} in new code.
+     *
+     * @param f the container field carrying {@code @ContainerSize}
+     * @return the number of elements of a sized container; {@link Long#MAX_VALUE} for an
+     *         until-EOF container, the sentinel the earlier API used for it
+     * @throws FieldReadException when the declaration is invalid or the counter can not be
+     *         resolved (the same failures as {@link #getContainerReadSpec(Field)})
+     * @deprecated the size alone is ambiguous — a sized container with the size
+     *             {@link Long#MAX_VALUE} is not an until-EOF one; use
+     *             {@link #getContainerReadSpec(Field)}, which separates the mode from the
+     *             size
+     */
+    @Deprecated
+    protected long getContainerSize(Field f) throws FieldReadException {
+        ContainerReadSpec spec = getContainerReadSpec(f);
+        return spec.mode() == ContainerReadMode.UNTIL_EOF ? Long.MAX_VALUE : spec.size();
+    }
+
+    /**
      * Position of the shared stream in bytes, or -1 when the loader was created over a raw
      * {@code DataInput} without byte counting (see {@code InputStreamLoader}). All loaders
      * cloned from one root share the same counting stream, so the position is exact for
