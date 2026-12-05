@@ -33,6 +33,22 @@
                 <version>3.2.5</version>
             </plugin>
             <plugin>
+                <!-- Integration tests (*IT) run in the integration-test phase, after
+                     the JAR is assembled, so they can verify the packaged artifact
+                     itself (issue 32: LICENSE/NOTICE entries in the JAR). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.2.5</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-javadoc-plugin</artifactId>
                 <version>3.11.2</version>
