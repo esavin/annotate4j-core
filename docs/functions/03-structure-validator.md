@@ -36,13 +36,25 @@ is reported as a `ValidationException` subtype from
   container edge (a `List`/`Map`/array element type) is allowed: an empty container is a
   valid base case.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
-  `FieldOrder.index()` (`DuplicateFieldOrderIndexException`); the `List` element type of a
-  traversed field is resolved through the same shared `GenericTypeResolver` rules
+  `FieldOrder.index()` (`DuplicateFieldOrderIndexException`). The hierarchy is traversed by
+  the shared `TypeGraphWalker` (issue 19), so the check covers nested structures reached
+  through `List` elements, `Map` keys/values and array components as well — before issue 19
+  a `Map` was never unwrapped and a duplicate index inside a `Map` key/value type surfaced
+  only at load time. Each class hierarchy gets its own index scope (a node starts with a
+  copy of its superclass scope), so unrelated nested classes never share indexes, and all
+  state is local to one `validate()` call, so a validator instance can be reused and a
+  failed validation does not pollute the next one. Container type arguments are resolved
+  through the same shared `GenericTypeResolver` rules
   (issue 18), so an unresolvable container generic is rejected with
   `UnsupportedTypeException` instead of an unchecked `ClassCastException`.
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
-  `HasSubclass.getSubclasses()`. `List` is the only supported collection container, and
+  `HasSubclass.getSubclasses()`. The traversal is driven by the shared `TypeGraphWalker`
+  (issue 19): nested structures are visited wherever they appear — as ordinary field types,
+  as `List` elements, as `Map` keys/values and as array components — so the accessor checks
+  cover every type the loader can reach; before issue 19 only `List` was unwrapped and a
+  missing getter/setter inside a `Map` key/value or array component type surfaced only at
+  read time. `List` is the only supported collection container, and
   only with the exact declared type `java.util.List`: a field whose type is a `Collection`
   but not exactly `List` (e.g. `Set`, `ArrayList`) or a `Map` subtype that is not exactly
   `Map` (e.g. `HashMap`) fails with
@@ -87,6 +99,7 @@ is reported as a `ValidationException` subtype from
 ### Source Files
 - src/main/java/annotate4j/core/validation/Validator.java - `void validate(Class clazz) throws ValidationException`
 - src/main/java/annotate4j/core/validation/ValidatorImpl.java - composite validator
+- src/main/java/annotate4j/core/validation/TypeGraphWalker.java - shared recursive type graph walker used by the validators (issue 19)
 - src/main/java/annotate4j/core/validation/SupportedTypeValidator.java - supported type traversal
 - src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - duplicate index detection
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - per-field visiting
@@ -102,6 +115,7 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
 - src/test/java/annotate4j/core/tests/validation/ConcreteCollectionTypeValidationTest.java - TestNG test: concrete container subtypes (`ArrayList`, `LinkedList`, `HashMap`, user subtypes) are rejected, exact `List`/`Map` stay accepted (issue 05)
 - src/test/java/annotate4j/core/tests/validation/GenericTypeResolutionValidationTest.java - TestNG test: raw/nested/wildcard/type-variable container generics are rejected with `UnsupportedTypeException` through `ValidatorImpl` (issue 18)
+- src/test/java/annotate4j/core/tests/validation/NestedContainerTraversalValidationTest.java - TestNG test: missing accessors and duplicate indexes in `Map`/array nested types are detected before reading, nested `FieldOrder` scopes stay independent, cyclic container types terminate, failed validations repeat (issue 19)
 - src/test/java/annotate4j/core/tests/validation/ContainerSizeDeclarationValidationTest.java - TestNG test: the `@ContainerSize` declaration rules — zero is a valid fixed size, values below -1, fixed+counter combinations and a misplaced corrector are rejected (issue 16)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
@@ -118,9 +132,15 @@ v.validate(clazz);
 
 `OrderedFieldValidator` is an explicit visitor: its `internalValidate(Class clazz, Field field)`
 instantiates the per-field validators, which is the extension point for additional field checks.
-`DuplicateFieldOrderIndexValidator` deliberately instantiates a fresh child validator per field
-type while sharing the `processedSwitches`/`processedTypes` sets through its two-argument
-constructor, so nested structures each get their own index set.
+Both `OrderedFieldValidator` and `DuplicateFieldOrderIndexValidator` traverse the type graph
+through the shared `TypeGraphWalker` (issue 19): the walker unwraps every field with
+`TypeGraphWalker.nestedTypes(Field)` (array component, `List` element, `Map` key and value,
+or the declared type), visits each reachable class once with a visited-set cycle guard, walks
+the superclass chain before the node itself, and enumerates `HasSubclass` subclasses.
+`DuplicateFieldOrderIndexValidator` keys its `FieldOrder` index scopes by the visited node — a
+node starts with a copy of its superclass scope, so nested structures each get their own index
+set while a superclass chain shares one — and keeps all state local to a single `validate()`
+call.
 
 Validation is reflection-only and structure-static: `SupportedTypeValidator` calls
 `clazz.getDeclaredConstructor().newInstance()` on `HasSubclass` implementations to enumerate

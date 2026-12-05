@@ -27,6 +27,45 @@ public interface Validator {
     }
 ```
 
+### TypeGraphWalker
+**File:** src/main/java/annotate4j/core/validation/TypeGraphWalker.java
+**Purpose:** the shared recursive walker over the type graph of a structure (issue 19). Before
+issue 19 every validator unwrapped container fields on its own and the traversals diverged
+(`DuplicateFieldOrderIndexValidator` skipped `Map`, `OrderedFieldValidator` unwrapped only
+`List`), so a nested structure reachable only through a `Map` or an array escaped the accessor
+and duplicate-index checks. The walker resolves the nested types of a field — the component
+type of an array, the element type of a `List`, the key and value types of a `Map`, or the
+declared type of an ordinary field — and traverses the graph reachable from a root class
+(field nested types, superclass links and `HasSubclass` subclasses), calling the visitor once
+per class node with a visited-set cycle guard.
+**API / Interface:**
+```java
+    public enum EdgeKind {
+        /** the declared type of an ordinary (non-container) field — a nested structure */
+        STRUCTURE,
+        /** the component type of an array, the element type of a {@code List}, or a key/value type of a {@code Map} */
+        CONTAINER
+    }
+```
+```java
+    public interface Visitor {
+        boolean visit(Class<?> node) throws ValidationException;
+    }
+```
+```java
+    public void walk(Class<?> root) throws ValidationException
+    public static List<Node> nestedTypes(Field field) throws UnsupportedTypeException
+```
+`nestedTypes` resolves `List`/`Map` type arguments through the shared `GenericTypeResolver`
+rules (issue 18) and rejects a raw, nested, wildcard or type-variable generic with
+`UnsupportedTypeException` naming the declaring class, the field and the actual unsupported
+`Type`. `walk` visits the superclass chain before the node itself, so a visitor that keeps
+per-hierarchy state (the `FieldOrder` index scopes of `DuplicateFieldOrderIndexValidator`)
+can derive a node's scope from its superclass; the visitor returns `false` to prune the
+traversal below a node. `HasSubclass` subclasses are enumerated by instantiating the
+implementation, reporting a missing/inaccessible/throwing no-arg constructor as
+`ValidationInstantiationException` / `ValidationIllegalAccessException`.
+
 ### SupportedTypeValidator
 **File:** src/main/java/annotate4j/core/validation/SupportedTypeValidator.java
 **Purpose:** guarantee that every ordered field of the hierarchy (and of every inheritor) is a
@@ -73,14 +112,15 @@ without ever consuming a terminating empty container, so it is rejected with
 `MandatoryRecursionException` carrying the cycle path (`describeCycle`, e.g. `A -> B -> A`).
 A cycle that crosses at least one container edge is allowed — an empty container is the base
 case that terminates the recursion at load time.
-For a `List` field the element type is resolved through the shared `GenericTypeResolver`
-(issue 18 — only a direct class type argument resolves; a raw, nested, wildcard or
-type-variable generic yields `null` and is rejected with `UnsupportedTypeException` naming
-the class, the field and the actual unsupported `Type`), for a `Map` field
-both key and value types are resolved the same way and each is checked by
-`validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
-anything else is validated recursively), for an array the
-component type; anything else is validated recursively. The container branches match the
+The nested types of a field (the `List` element type, the `Map` key and value types, the
+array component type, or the declared type of an ordinary field) are resolved through
+`TypeGraphWalker.nestedTypes(Field)` (issue 19), which applies the shared
+`GenericTypeResolver` rules (issue 18 — only a direct class type argument resolves; a raw,
+nested, wildcard or type-variable generic is rejected with `UnsupportedTypeException` naming
+the class, the field and the actual unsupported `Type`). Each resolved node is checked
+against the supported set and anything else is validated recursively, with the node's
+`EdgeKind` deciding whether the edge is a container edge (a base case) or a mandatory
+structure edge. The container branches match the
 exact declared types only (`List.class.equals(fieldType)` / `Map.class.equals(fieldType)`);
 a concrete `List`/`Map` subtype is rejected up front by `isUnsupportedContainerSubtype`
 with `UnsupportedTypeException` naming the declaring class, the field and the type
@@ -94,32 +134,44 @@ implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each cl
 **File:** src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java
 **Purpose:** a byte stream can contain each position only once, so two ordered fields of the
 same hierarchy must not share an index.
-**API / Interface:** `private void validate(Class clazz, Set<Integer> set)` recurses into the
-superclass first, then
+**API / Interface:** the traversal is driven by the shared `TypeGraphWalker` (issue 19), so
+the check covers nested structures reached through `List` elements, `Map` keys/values and
+array components as well. The visitor keys one index scope per class hierarchy by the visited
+node and checks each ordered field of the node:
 ```java
-            if (order != null) {
-                if (set.contains(order.index())) {
-                    throw new DuplicateFieldOrderIndexException(clazz.getName(), field.getName(), order.index());
-                } else {
-                    set.add(order.index());
+                Set<Integer> scope = new HashSet<Integer>();
+                Set<Integer> superScope = scopes.get(node.getSuperclass());
+                if (superScope != null) {
+                    scope.addAll(superScope);
                 }
-            }
+                scopes.put(node, scope);
+                for (Field field : node.getDeclaredFields()) {
+                    FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
+                    if (order != null && !scope.add(order.index())) {
+                        throw new DuplicateFieldOrderIndexException(node.getName(), field.getName(), order.index());
+                    }
+                }
 ```
-The two-argument constructor `DuplicateFieldOrderIndexValidator(Set<Class> processedSwitches, Set<Class> processedTypes)`
-propagates traversal state to child validators so each nested type is visited once but gets its
-own index set.
+Because the walker visits the superclass chain before the node itself, a node starts with a
+copy of its superclass scope — superclass fields share the node's index space — while sibling
+classes and unrelated nested types each get their own independent scope. All state is local
+to a single `validate()` call, so a validator instance can be reused and a failed validation
+does not pollute the next one.
 
 ### OrderedFieldValidator
 **File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
-**Purpose:** visitor over every `FieldOrder`-annotated field; also follows nested field
-types and `HasSubclass.getSubclasses()`. `List` is the only supported collection
+**Purpose:** visitor over every `FieldOrder`-annotated field. The traversal is driven by the
+shared `TypeGraphWalker` (issue 19): nested structures are visited wherever they appear — as
+ordinary field types, as `List` elements, as `Map` keys/values, as array components and as
+`HasSubclass.getSubclasses()` — so the per-field accessor and container checks cover every
+type the loader can reach (before issue 19 only `List` was unwrapped and a `Map` or array
+nested type escaped these checks). `List` is the only supported collection
 container, and only with the exact declared type `java.util.List` (issue 05 — the loader
 and the dumper dispatch containers on the exact `List`/`Map` classes, so a concrete
 subtype such as `ArrayList`, `LinkedList` or `HashMap` would be silently read/written as
 zero bytes): a field whose type is a `Collection` but not exactly `List`, or a `Map`
-subtype that is not exactly `Map`, is rejected with `UnsupportedTypeException`, and the
-element type of a `List` field is resolved from the
-field's generic type by `getListElementType(Class clazz, Field field)` through the shared
+subtype that is not exactly `Map`, is rejected with `UnsupportedTypeException`. Container
+type arguments are resolved by the walker through the shared
 `GenericTypeResolver` (issue 18) — a raw
 `List`, a nested generic such as `List<List<String>>`, a wildcard and a type variable are
 rejected with
@@ -187,9 +239,12 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Memoisation for cyclic/large hierarchies** — per-instance `processedClasses` /
   `supportedClasses` sets in `SupportedTypeValidator` (a class is memoised only after a
   successful validation, so a failed validation fails again on retry) with a separate
-  `inProgressClasses` set detecting cycles in the type graph; instance
-  sets in `OrderedFieldValidator` / `DuplicateFieldOrderIndexValidator` do the same for the
-  other traversals.
+  `inProgressClasses` set detecting cycles in the type graph. The other traversals are
+  driven by the shared `TypeGraphWalker` (issue 19), whose visited set guards against
+  cycles and shared nested types and lives only for one `walk()` call; the per-node state
+  of a visitor (the `FieldOrder` index scopes of `DuplicateFieldOrderIndexValidator`) is
+  likewise local to a single `validate()` call, so validator instances hold no state
+  between validations.
 - **Mandatory cycles rejected, container cycles allowed (issue 02)** — before issue 02 any
   detected cycle simply broke the validation recursion, so a structure like
   `class SelfOnly { @FieldOrder(index = 1) SelfOnly next; }` validated successfully and then
@@ -209,6 +264,7 @@ This method is documented in the class Javadoc as the extension point for custom
 
 - src/main/java/annotate4j/core/validation/Validator.java - validation contract
 - src/main/java/annotate4j/core/validation/ValidatorImpl.java - default validator chain
+- src/main/java/annotate4j/core/validation/TypeGraphWalker.java - shared recursive type graph walker (issue 19)
 - src/main/java/annotate4j/core/validation/SupportedTypeValidator.java - supported type traversal
 - src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - index uniqueness
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - field visitor
@@ -224,6 +280,7 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - field enumeration used by the validators
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test
+- src/test/java/annotate4j/core/tests/validation/NestedContainerTraversalValidationTest.java - TestNG test: nested `Map`/array types are traversed by every validator (issue 19)
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 
 ---

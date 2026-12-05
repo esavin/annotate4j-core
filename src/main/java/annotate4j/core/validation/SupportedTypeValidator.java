@@ -3,7 +3,6 @@ package annotate4j.core.validation;
 import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
-import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
 
@@ -133,11 +132,6 @@ public class SupportedTypeValidator implements Validator {
                 if (supportedClasses.contains(fieldType)) {
                     continue;
                 }
-                // A container element (List/Map/array) is read only when the container is
-                // non-empty, so a container edge may terminate a recursion with an empty
-                // container; a direct nested-structure field is read unconditionally
-                // (issue 02).
-                boolean containerElement = false;
                 if (isUnsupportedContainerSubtype(fieldType)) {
                     // issue 05: the loader and the dumper dispatch containers on the exact
                     // List/Map classes (GenericLoader.readContainer,
@@ -146,55 +140,36 @@ public class SupportedTypeValidator implements Validator {
                     // read/written as zero bytes — reject it up front
                     throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
                 }
-                if (List.class.equals(fieldType)) {
-                    // issue 18: the element type is resolved through the shared generic
-                    // resolution rules — a raw, nested, wildcard or type-variable List
-                    // yields null here and is rejected with UnsupportedTypeException
-                    // instead of an unchecked ClassCastException
-                    Class<?> elementType = GenericTypeResolver.resolveClassArgument(field, 0);
-                    if (elementType == null) {
-                        throw new UnsupportedTypeException(clazz.getName(), field.getName(),
-                                field.getGenericType().getTypeName());
-                    }
-                    fieldType = elementType;
-                    if (supportedClasses.contains(fieldType)) {
+                // issue 19: the nested types of the field (array component, List element,
+                // Map key and value, or the declared type itself) are resolved by the
+                // shared type walker, so every validator traverses the same type graph;
+                // unresolvable container generics are rejected by the walker with
+                // UnsupportedTypeException (issue 18)
+                for (TypeGraphWalker.Node nested : TypeGraphWalker.nestedTypes(field)) {
+                    Class<?> nestedType = nested.getType();
+                    if (supportedClasses.contains(nestedType)) {
                         continue;
                     }
-                    containerElement = true;
-                }
-                if (Map.class.equals(fieldType)) {
-                    // issue 18: same shared resolution rules for the key and the value
-                    Class<?> keyType = GenericTypeResolver.resolveClassArgument(field, 0);
-                    Class<?> valueType = GenericTypeResolver.resolveClassArgument(field, 1);
-                    if (keyType == null || valueType == null) {
-                        throw new UnsupportedTypeException(clazz.getName(), field.getName(),
-                                field.getGenericType().getTypeName());
-                    }
-                    validateContainerEntryType(clazz, field, keyType);
-                    validateContainerEntryType(clazz, field, valueType);
-                    continue;
-                }
-                if (fieldType.isArray()) {
-                    fieldType = fieldType.getComponentType();
-                    if (supportedClasses.contains(fieldType)) {
-                        continue;
-                    }
-                    containerElement = true;
-                }
-                try {
-                    if (log.isLoggable(Level.FINE)) {
-                        log.fine("processing class: " + clazz.getName() + ", fieldType: " + fieldType.getName() + ", field: " + field.getName());
-                    }
-                    validate(fieldType, !containerElement);
-                } catch (UnsupportedTypeException ute) {
-                    if (ute.getTypeName() == null && ute.getFieldName() == null) {
-                        throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
-                    } else {
-                        throw ute;
-                    }
-                } catch (MissingOrderedFieldsException mofe) {
-                    throw new UnsupportedTypeException(clazz.getName(), field.getName(), mofe.getClazz().getName());
+                    // A container element (List/Map/array) is read only when the container
+                    // is non-empty, so a container edge may terminate a recursion with an
+                    // empty container; a direct nested-structure field is read
+                    // unconditionally (issue 02).
+                    boolean containerElement = nested.getEdgeKind() == TypeGraphWalker.EdgeKind.CONTAINER;
+                    try {
+                        if (log.isLoggable(Level.FINE)) {
+                            log.fine("processing class: " + clazz.getName() + ", fieldType: " + nestedType.getName() + ", field: " + field.getName());
+                        }
+                        validate(nestedType, !containerElement);
+                    } catch (UnsupportedTypeException ute) {
+                        if (ute.getTypeName() == null && ute.getFieldName() == null) {
+                            throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
+                        } else {
+                            throw ute;
+                        }
+                    } catch (MissingOrderedFieldsException mofe) {
+                        throw new UnsupportedTypeException(clazz.getName(), field.getName(), mofe.getClazz().getName());
 
+                    }
                 }
             }
         }
@@ -269,26 +244,5 @@ public class SupportedTypeValidator implements Validator {
         return (List.class.isAssignableFrom(type) && !List.class.equals(type))
                 || (Map.class.isAssignableFrom(type) && !Map.class.equals(type));
     }
-
-    private void validateContainerEntryType(Class clazz, Field field, Class entryType) throws ValidationException {
-        if (supportedClasses.contains(entryType)) {
-            return;
-        }
-        try {
-            if (log.isLoggable(Level.FINE)) {
-                log.fine("processing class: " + clazz.getName() + ", entryType: " + entryType.getName() + ", field: " + field.getName());
-            }
-            validate(entryType);
-        } catch (UnsupportedTypeException ute) {
-            if (ute.getTypeName() == null && ute.getFieldName() == null) {
-                throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
-            } else {
-                throw ute;
-            }
-        } catch (MissingOrderedFieldsException mofe) {
-            throw new UnsupportedTypeException(clazz.getName(), field.getName(), mofe.getClazz().getName());
-        }
-    }
-
 
 }

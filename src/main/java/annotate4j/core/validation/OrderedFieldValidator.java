@@ -1,17 +1,11 @@
 package annotate4j.core.validation;
 
-import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
-import annotate4j.core.bin.utils.GenericTypeResolver;
-import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.UnsupportedTypeException;
 import annotate4j.core.validation.exceptions.ValidationException;
-import annotate4j.core.validation.exceptions.ValidationIllegalAccessException;
-import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -21,10 +15,17 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Implements the Visitor design pattern. Visit all fields annotated with <code>FieldOrder</code> annotation and
+ * Implements the Visitor design pattern. Visits all fields annotated with <code>FieldOrder</code> annotation and
  * call for each field <code>internalValidate</code> method.
  * <p/>
  * Add your custom validators in <code>internalValidate</code> method.
+ * <p/>
+ * The type graph is traversed by the shared {@link TypeGraphWalker} (issue 19): nested
+ * structures are visited wherever they appear — as ordinary field types, as {@code List}
+ * elements, as {@code Map} keys/values, as array components and as {@code HasSubclass}
+ * subclasses — so the per-field accessor and container checks cover every type the
+ * loader can reach. Before issue 19 only {@code List} was unwrapped and a nested
+ * structure reachable through a {@code Map} or an array was never checked.
  *
  * @author Eugene Savin
  */
@@ -32,8 +33,6 @@ public class OrderedFieldValidator implements Validator {
 
     private static Logger log = Logger.getLogger(DuplicateFieldOrderIndexValidator.class.getName());
 
-    private Set<Class> processedSwitches = new HashSet<Class>();
-    private Set<Class> processedTypes = new HashSet<Class>();
     private final static Set<Class> systemTypes = new HashSet<Class>();
 
     static {
@@ -47,82 +46,37 @@ public class OrderedFieldValidator implements Validator {
 
     @Override
     public void validate(Class clazz) throws ValidationException {
-        Class superClass = clazz.getSuperclass();
-        if (superClass != null && !(superClass.equals(Object.class))) {
-            validate(superClass);
-        }
-        Field[] fields = clazz.getDeclaredFields();
-        for (Field field : fields) {
-            FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
-            if (order != null) {
-                internalValidate(clazz, field);
-            }
-            Class fieldType = field.getType();
-            if (Collection.class.isAssignableFrom(fieldType) && !List.class.equals(fieldType)) {
-                // List is the only supported collection container type, and only with the
-                // exact declared type java.util.List (issue 05): the loader and the dumper
-                // dispatch on List.class, so a concrete implementation (ArrayList,
-                // LinkedList, a user subtype, ...) or any other collection would be
-                // silently read/written as zero bytes.
-                throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
-            }
-            if (Map.class.isAssignableFrom(fieldType) && !Map.class.equals(fieldType)) {
-                // same contract for maps (issue 05): only the exact declared type
-                // java.util.Map is supported, not HashMap or any other Map subtype
-                throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
-            }
-            if (List.class.equals(fieldType)) {
-                fieldType = getListElementType(clazz, field);
-            }
-            if (!processedTypes.contains(fieldType)) {
-                processedTypes.add(fieldType);
-                if (!systemTypes.contains(fieldType)) {
-                    if (log.isLoggable(Level.FINE)) {
-                        log.fine("processing class: " + clazz.getName() + ", fieldType: " + fieldType.getName() + ", field: " + field.getName());
+        new TypeGraphWalker(new TypeGraphWalker.Visitor() {
+            @Override
+            public boolean visit(Class<?> node) throws ValidationException {
+                Field[] fields = node.getDeclaredFields();
+                for (Field field : fields) {
+                    FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
+                    if (order != null) {
+                        internalValidate(node, field);
                     }
-                    validate(fieldType);
-                }
-            }
-        }
-
-        if (ReflectionHelper.isDirectImplementsOrExtends(clazz, HasSubclass.class)) {
-            if (!processedSwitches.contains(clazz)) {
-                processedSwitches.add(clazz);
-
-                HasSubclass<Class> hs;
-
-                try {
-                    hs = (HasSubclass<Class>) clazz.getDeclaredConstructor().newInstance();
-                } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
-                    // no no-arg constructor, an abstract class/interface, or the constructor threw
-                    throw new ValidationInstantiationException(clazz, e);
-                } catch (IllegalAccessException e) {
-                    throw new ValidationIllegalAccessException(clazz, e);
-                }
-                for (Class c : hs.getSubclasses()) {
-                    if (!processedTypes.contains(c)) {
-                        processedTypes.add(c);
-                        if (log.isLoggable(Level.FINE)) {
-                            log.fine("processing class: " + c.getName() + " from " + clazz.getName());
-                        }
-                        validate(c);
+                    Class<?> fieldType = field.getType();
+                    if (Collection.class.isAssignableFrom(fieldType) && !List.class.equals(fieldType)) {
+                        // List is the only supported collection container type, and only with the
+                        // exact declared type java.util.List (issue 05): the loader and the dumper
+                        // dispatch on List.class, so a concrete implementation (ArrayList,
+                        // LinkedList, a user subtype, ...) or any other collection would be
+                        // silently read/written as zero bytes.
+                        throw new UnsupportedTypeException(node.getName(), field.getName(), fieldType.getName());
+                    }
+                    if (Map.class.isAssignableFrom(fieldType) && !Map.class.equals(fieldType)) {
+                        // same contract for maps (issue 05): only the exact declared type
+                        // java.util.Map is supported, not HashMap or any other Map subtype
+                        throw new UnsupportedTypeException(node.getName(), field.getName(), fieldType.getName());
                     }
                 }
+                if (log.isLoggable(Level.FINE)) {
+                    log.fine("processed class: " + node.getName());
+                }
+                // simple types have no ordered fields to check and nothing worth recursing into
+                return !systemTypes.contains(node);
             }
-        }
-    }
-
-    private Class getListElementType(Class clazz, Field field) throws UnsupportedTypeException {
-        // the shared generic resolution rules (issue 18): only a direct class element
-        // type is supported — a raw List, a nested generic such as List<List<String>>,
-        // a wildcard such as List<? extends Number> and a type variable such as List<T>
-        // all resolve to null and are rejected here
-        Class<?> elementType = GenericTypeResolver.resolveClassArgument(field, 0);
-        if (elementType == null) {
-            throw new UnsupportedTypeException(clazz.getName(), field.getName(),
-                    field.getGenericType().getTypeName());
-        }
-        return elementType;
+        }).walk(clazz);
     }
 
     private void internalValidate(Class clazz, Field field) throws ValidationException {
