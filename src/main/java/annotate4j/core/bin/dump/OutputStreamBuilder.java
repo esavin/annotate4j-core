@@ -67,6 +67,15 @@ import java.util.Map;
  * class instances) and arrays as container elements, i.e. nested arrays such as
  * {@code Item[][]} or {@code List<Item[]>} (the loader can not instantiate array classes).
  *
+ * <p>Unsupported values are never written as zero bytes (issue 07): a field whose declared
+ * type is a scalar with no stream representation ({@code boolean}/{@code char}/
+ * {@code float}/{@code double} and their boxes, or an enum), a nested value whose runtime
+ * class declares no {@code @FieldOrder} fields (an arbitrary object, a concrete container
+ * subtype, ...) and a bare root object that is neither a supported number
+ * ({@code Byte}/{@code Short}/{@code Integer}/{@code Long}) nor a structure with
+ * {@code @FieldOrder} fields are all rejected with a {@link FieldWriteException} instead
+ * of a silently successful empty write.
+ *
  * <p>Known remaining asymmetries (documented, not bugs): {@code FieldPrefix} /
  * {@code FieldPostfix} bytes are written here but ignored by the loader, so prefixed fields
  * do not round-trip; {@code @LittleEndian} on {@code int[]}/{@code short[]}/{@code long[]}
@@ -100,6 +109,14 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             throw new FieldWriteException("Can not write variable of class " + instance.getClass().getName(), e);
         }
         Field[] fields = FieldsBuilder.buildFields(instance, new Object());
+        if (fields.length == 0) {
+            // issue 07: a bare root object that is neither a supported number (handled by
+            // writeNumber() above) nor a structure with @FieldOrder fields has no stream
+            // representation - reject loudly instead of silently writing zero bytes
+            throw new FieldWriteException("Can not dump object of class " + instance.getClass().getName()
+                    + ": the class declares no @FieldOrder fields and the value is not a supported"
+                    + " bare number (Byte/Short/Integer/Long), so there is nothing to write");
+        }
         for (int i = 0; i < fields.length; i++) {
             Field f = fields[i];
             try {
@@ -681,10 +698,37 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
 
+    /**
+     * Writes a nested object field. Nested serialization is only entered for structural
+     * types (issue 07): a field whose declared type is a known unsupported scalar
+     * ({@code boolean}/{@code char}/{@code float}/{@code double} and their boxes, or an
+     * enum) is rejected immediately with a {@link FieldWriteException} naming the field
+     * and the type, and a non-null value whose runtime class is neither a supported bare
+     * number ({@code Byte}/{@code Short}/{@code Integer}/{@code Long}, written by the
+     * nested dump through {@code writeNumber()}) nor a structure with {@code @FieldOrder}
+     * fields is rejected too — previously both cases fell through to a cloned builder
+     * that found no ordered fields and silently wrote zero bytes, losing the value and
+     * desynchronizing every field after it.
+     */
     private boolean writeClassInstance(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        Class fieldType = f.getType();
+        if (isUnsupportedSimpleType(fieldType)) {
+            throw new FieldWriteException("Can not write field " + f.getName() + ", type: "
+                    + fieldType.getName() + " of class " + instance.getClass().getName()
+                    + ": the type has no stream representation; supported field types are"
+                    + " byte/short/int/long (primitive or boxed), String, List/Map/array"
+                    + " containers and nested structures with @FieldOrder fields");
+        }
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object obj = m.invoke(instance);
+        if (obj != null && !isWritableNestedValue(obj)) {
+            throw new FieldWriteException("Can not write field " + f.getName() + ", type: "
+                    + obj.getClass().getName() + " of class " + instance.getClass().getName()
+                    + ": the value is neither a supported bare number (Byte/Short/Integer/Long)"
+                    + " nor a structure with @FieldOrder fields, so writing it would silently"
+                    + " produce zero bytes");
+        }
         DumpBuilder builder;
         try {
             builder = (DumpBuilder) clone();
@@ -695,6 +739,33 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         builder.dump(obj);
         writePostfix(f, obj == null);
         return true;
+    }
+
+    /**
+     * True for the scalar types that have no stream representation and must be rejected
+     * loudly instead of being silently written as zero bytes (issue 07):
+     * {@code boolean}/{@code char}/{@code float}/{@code double} and their boxes, and
+     * enums (the loader can not instantiate them).
+     */
+    private static boolean isUnsupportedSimpleType(Class fieldType) {
+        return fieldType.equals(boolean.class) || fieldType.equals(Boolean.class)
+                || fieldType.equals(char.class) || fieldType.equals(Character.class)
+                || fieldType.equals(float.class) || fieldType.equals(Float.class)
+                || fieldType.equals(double.class) || fieldType.equals(Double.class)
+                || fieldType.isEnum();
+    }
+
+    /**
+     * True when a nested value can actually be written by a cloned builder: a supported
+     * bare number (the nested {@code dump} writes it through {@code writeNumber()}) or a
+     * structure declaring at least one {@code @FieldOrder} field. Anything else would
+     * complete the nested dump without writing a single byte (issue 07).
+     */
+    private static boolean isWritableNestedValue(Object obj) {
+        if (obj instanceof Byte || obj instanceof Short || obj instanceof Integer || obj instanceof Long) {
+            return true;
+        }
+        return FieldsBuilder.buildFields(obj, new Object()).length > 0;
     }
 
 

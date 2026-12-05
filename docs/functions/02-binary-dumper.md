@@ -48,6 +48,13 @@ structure read with the loader can be written back in the same layout.
   literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
   mirroring the loader's skip.
 - Nested annotated objects are written recursively through `writeClassInstance`.
+- Unsupported values are never written as zero bytes (issue 07): a field whose declared type
+  is a scalar with no stream representation (`boolean`/`char`/`float`/`double` and their
+  boxes, or an enum), a nested value whose runtime class declares no `@FieldOrder` fields
+  (an arbitrary object, a concrete container subtype, ...), and a bare root object that is
+  neither a supported number (`Byte`/`Short`/`Integer`/`Long`) nor a structure with
+  `@FieldOrder` fields are all rejected with `FieldWriteException` naming the field/type
+  instead of a silently successful empty write.
 - `FieldPrefix` is emitted before a string, container-element or nested-object value and
   `FieldPostfix` after it
   (`FieldPrefix.value()`, `FieldPostfix.value()`); their `skipIfFieldNull()` flag controls
@@ -87,6 +94,23 @@ builder.dump(obj);
 (`checkContainerSize(Field f)`, issue 06), then emits the `SkipBytes` zero padding
 (`writeSkipBytes(Field f)`), then tries, in order: `writeNumber(f)`, `writeContainer(f)`,
 `writeString(f)`, `writeClassInstance(f)`; if all fail it throws `FieldWriteException`.
+
+Unsupported-value rejection (issue 07): `writeClassInstance` enters nested serialization
+only for structural types. A field whose declared type is a known unsupported scalar
+(`isUnsupportedSimpleType`: `boolean`/`char`/`float`/`double` and their boxes, or an enum)
+is rejected immediately with a `FieldWriteException` naming the field and the type. A
+non-null nested value must be writable (`isWritableNestedValue`): either a supported bare
+number (`Byte`/`Short`/`Integer`/`Long`, which the nested dump writes through
+`writeNumber()`) or a structure whose class declares at least one `@FieldOrder` field;
+anything else would make the cloned builder complete without writing a byte, so it is
+rejected with a `FieldWriteException` naming the field and the runtime type. The same rule
+applies to a bare root object passed to `dump(Object)` directly: after `writeNumber()` has
+declined it, an object with no `@FieldOrder` fields is rejected with a
+`FieldWriteException` naming the class. Container elements go through the same nested
+dump, so an element without `@FieldOrder` fields fails the dump as well. Previously all of
+these cases were silently written as zero bytes, losing the value and desynchronizing
+every field after it; the public `DumpBuilder` does not run the validator, so the dumper
+performs these checks itself.
 
 Container size check (issue 06): for a `List`/`Map`/array field with a sized
 `@ContainerSize`, `checkContainerSize` computes the expected element count with the same
