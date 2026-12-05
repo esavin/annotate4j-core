@@ -26,9 +26,14 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
             return (V) object;
         }
         HasSubclass hs = (HasSubclass) object;
-        if (injectedVariable != null) {
-            InputStreamLoader.injectVariable(hs, injectedVariable);
-        }
+        // The instance is NOT re-injected here. Every injected value it accepts was
+        // injected when the loader created it, before its own fields were read
+        // (GenericLoader.readNestedClassInstance), so a value read from the stream
+        // afterwards is the truth. Re-injecting the - possibly stale - map into the
+        // populated instance overwrote it: a structure with an own field named like an
+        // injected variable ended up with the ancestor's value instead of the one read
+        // from the stream, and so did a root structure whose @Inject named a field that
+        // is read after the @Inject declaration.
         Class<V> clazz = null;
         String key = "";
         try {
