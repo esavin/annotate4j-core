@@ -72,7 +72,8 @@ is reported as a `ValidationException` subtype from
   through the same shared `GenericTypeResolver` rules
   (issue 18), so an unresolvable container generic is rejected with
   `UnsupportedTypeException` instead of an unchecked `ClassCastException`.
-- `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
+- `OrderedFieldValidator` — for every ordered field runs `SetterValidator` (skipped for
+  `List`/`Map` container fields, issue 28), `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
   `HasSubclass.getSubclasses()`. The traversal is driven by the shared `TypeGraphWalker`
   (issue 19): nested structures are visited wherever they appear — as ordinary field types,
@@ -88,7 +89,13 @@ is reported as a `ValidationException` subtype from
   `List`, a nested generic such as `List<List<String>>`, a wildcard and a type variable
   are all rejected with `UnsupportedTypeException` as well.
 - `SetterValidator` / `GetterValidator` — require a public `setXxx`/`getXxx` whose type matches
-  the field (`SetterNotFoundException`, `GetterNotFoundException`).
+  the field (`SetterNotFoundException`, `GetterNotFoundException`). A `List`/`Map` container
+  field is exempt from the setter requirement (issue 28): the loader fills the container
+  returned by the getter in place (append semantics) and never calls a setter for it, so such
+  a structure is loadable without a setter and is accepted uniformly by the load and dump
+  validation contracts; the setter is needed only when the getter returns `null` at load
+  time, which the loader reports with a managed `FieldReadException` before reading the
+  container. Every other field type still requires a setter.
 - `ContainerValidator` — checks `ContainerSize` metadata:
   `MissingContainerSizeException` when a container field (`List`, `Map` or array) carries no
   `ContainerSize` annotation at all (issue 14 — the number of elements is unknown, so the
@@ -150,6 +157,7 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/ContainerSizeDeclarationValidationTest.java - TestNG test: the `@ContainerSize` declaration rules — zero is a valid fixed size, values below -1, fixed+counter combinations and a misplaced corrector are rejected (issue 16)
 - src/test/java/annotate4j/core/tests/validation/UnsupportedArrayFormValidationTest.java - TestNG test: arrays as container entries (`int[][]`, `Item[][]`, `List<int[]>`, `Map<String, int[]>`) and `boolean`/`char`/`float`/`double` arrays are rejected, supported primitive and nested-class arrays stay accepted (issue 20)
 - src/test/java/annotate4j/core/tests/validation/NestedConstructorValidationTest.java - TestNG test: nested types without an accessible no-arg constructor (arg-only, private, non-public class, abstract) are rejected before load for nested fields and container entries; dump validation skips the check; a throwing constructor stays a load-time `FieldReadException` (issue 21)
+- src/test/java/annotate4j/core/tests/validation/PreinitializedContainerValidationTest.java - TestNG test: a `List`/`Map` container field without a setter passes load and dump validation, a scalar field without a setter is still rejected (issue 28)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
 ### Related Functions

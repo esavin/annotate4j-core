@@ -841,9 +841,21 @@ public abstract class GenericLoader implements Loader, Cloneable {
             throw new FieldReadException("Can not call getter for " + instance.getClass().getName() +
                     " class, field " + f.getName(), e);
         }
+        Method setter = null;
         if (map == null) {
             map = new HashMap();
             newMap = true;
+            // fail fast (issue 28): a container created by the loader can only be
+            // installed through a setter, so a missing setter is reported before the
+            // first pair is read, not after the stream is already consumed
+            try {
+                setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+            } catch (NoSuchMethodException e) {
+                throw new FieldReadException("The getter of container field " + f.getName()
+                        + " in class " + instance.getClass().getName() + " returned null and the"
+                        + " field has no setter to install a new container: either pre-initialize"
+                        + " the field with a mutable container or add a setter", e);
+            }
         }
         long l = 0;
         while (untilEof || l < spec.size()) {
@@ -874,16 +886,26 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 // the end of stream: fail fast before the pair is added (issue 01)
                 throw zeroProgressException(f, l);
             }
-            map.put(key, value);
+            try {
+                map.put(key, value);
+            } catch (UnsupportedOperationException e) {
+                // issue 28: an immutable container returned by the getter (Map.of(),
+                // Collections.unmodifiableMap, ...) must not leak a raw
+                // UnsupportedOperationException after a partial read
+                throw new FieldReadException("Can not put pair " + l + " into the container of"
+                        + " field " + f.getName() + " in class " + instance.getClass().getName()
+                        + ": the " + map.getClass().getName() + " instance returned by the getter"
+                        + " is immutable; a pre-initialized container must be mutable"
+                        + " (e.g. new HashMap<>())", e);
+            }
             l++;
         }
 
 
         if (newMap) {
             try {
-                Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                m.invoke(instance, map);
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+                setter.invoke(instance, map);
+            } catch (IllegalAccessException | InvocationTargetException e) {
                 throw new FieldReadException("Can not call setter for " + instance.getClass().getName() +
                         " class, field " + f.getName(), e);
             }
@@ -915,9 +937,21 @@ public abstract class GenericLoader implements Loader, Cloneable {
             throw new FieldReadException("Can not call getter for " + instance.getClass().getName() +
                     " class, field " + f.getName(), e);
         }
+        Method setter = null;
         if (list == null) {
             list = new ArrayList();
             newList = true;
+            // fail fast (issue 28): a container created by the loader can only be
+            // installed through a setter, so a missing setter is reported before the
+            // first element is read, not after the stream is already consumed
+            try {
+                setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class);
+            } catch (NoSuchMethodException e) {
+                throw new FieldReadException("The getter of container field " + f.getName()
+                        + " in class " + instance.getClass().getName() + " returned null and the"
+                        + " field has no setter to install a new container: either pre-initialize"
+                        + " the field with a mutable container or add a setter", e);
+            }
         }
         long l = 0;
         while (untilEof || l < spec.size()) {
@@ -941,16 +975,26 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 // see the end of stream: fail fast before the element is added (issue 01)
                 throw zeroProgressException(f, l);
             }
-            list.add(o);
+            try {
+                list.add(o);
+            } catch (UnsupportedOperationException e) {
+                // issue 28: an immutable container returned by the getter (List.of(),
+                // Collections.unmodifiableList, ...) must not leak a raw
+                // UnsupportedOperationException after a partial read
+                throw new FieldReadException("Can not add element " + l + " to the container of"
+                        + " field " + f.getName() + " in class " + instance.getClass().getName()
+                        + ": the " + list.getClass().getName() + " instance returned by the getter"
+                        + " is immutable; a pre-initialized container must be mutable"
+                        + " (e.g. new ArrayList<>())", e);
+            }
             l++;
         }
 
 
         if (newList) {
             try {
-                Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), List.class);
-                m.invoke(instance, list);
-            } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
+                setter.invoke(instance, list);
+            } catch (IllegalAccessException | InvocationTargetException e) {
                 throw new FieldReadException("Can not call setter for " + instance.getClass().getName() +
                         " class, field " + f.getName(), e);
             }

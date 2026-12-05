@@ -232,7 +232,10 @@ fails with a `FieldReadException` naming the class, the field and the actual uns
 getter (an existing `Map` is filled in place),
 otherwise allocates `new HashMap()` and stores it with a setter resolved as
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` — the setter is looked
-up by the field's declared type. Pairs are read with
+up by the field's declared type. The setter is resolved before the read loop starts
+(issue 28): when the getter returned `null` and there is no setter to install the new
+container, the load fails fast with a `FieldReadException` before any pair is read from the
+stream. Pairs are read with
 `readContainerEntry(keyClass, f)` / `readContainerEntry(valueClass, f)`, i.e. with the
 container field, so a `LittleEndian` annotation on the map field applies to numeric keys and
 values (issue 09) — the same endianness rule as for lists and arrays, centralized in
@@ -243,7 +246,12 @@ or a cut-off key) fails the load with a truncated-stream `FieldReadException` (i
 previously the in-flight key was silently put into the map with whatever value or partial
 instance was available). `readList` follows
 the same shape: fill the list returned by the getter, and only call the setter when the loader
-created the list itself.
+created the list itself (with the same fail-fast setter resolution). Both loops wrap the
+container mutation (`list.add` / `map.put`, issue 28): an immutable container returned by the
+getter (`List.of()`, `Map.of()`, `Collections.unmodifiableList`, ...) raises a
+`FieldReadException` naming the class, the field and the element/pair index, with the
+`UnsupportedOperationException` kept as the cause — never a raw unchecked exception after a
+partial read.
 
 The numeric read helpers (`readLong`, `readInt`, `readShort`, `readByte`) and the array
 readers (`readByteArray`, `readShortArray`, `readIntArray`, `readLongArray`) are thin wrappers
@@ -498,6 +506,13 @@ defaults.
 - **Containers are filled, not replaced** — `readList` and `readMap` reuse the collection
   returned by the field's getter and call the setter only when they had to allocate one, so a
   structure class may pre-populate a container (for example for injected data) and keep it.
+  The contract of the pre-populated container (issue 28): it must be mutable when the load
+  adds elements to it (an immutable one fails with a managed `FieldReadException`, never a
+  raw `UnsupportedOperationException`), it needs no setter (the validator exempts
+  `List`/`Map` fields from the setter requirement), and the append semantics means a
+  `dump(load(...))` round-trip requires an empty pre-populated container — a container grown
+  by the append no longer matches the declared `@ContainerSize` and is rejected by the
+  dumper's issue-06 size check with a managed `FieldWriteException`.
 - **Skipping is per-field metadata, not a field type** — `SkipBytes` advances the stream position
   before a field is read, so padding/reserved bytes need no dummy field; a dynamic count is allowed
   by naming a counter getter (`fieldName()`) instead of hard-coding `value()`.

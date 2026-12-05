@@ -257,7 +257,14 @@ rejected with
 **API / Interface:**
 ```java
     private void internalValidate(Class clazz, Field field) throws ValidationException {
-        new SetterValidator(field).validate(clazz);
+        if (!List.class.equals(field.getType()) && !Map.class.equals(field.getType())) {
+            // issue 28: a List/Map container field does not require a setter — the loader
+            // fills the container returned by the getter in place (append semantics) and
+            // never calls a setter for it; a setter is needed only when the getter returns
+            // null at load time, which the loader reports with a managed
+            // FieldReadException. Every other field type is always stored through a setter.
+            new SetterValidator(field).validate(clazz);
+        }
         new GetterValidator(field).validate(clazz);
         new ContainerValidator(field).validate(clazz);
     }
@@ -269,7 +276,12 @@ This method is documented in the class Javadoc as the extension point for custom
 **File:** src/main/java/annotate4j/core/validation/FieldValidator.java and its subclasses
 **Purpose:** per-field checks; `FieldValidator` is `abstract` and holds `protected Field field`.
 - `SetterValidator` — `ReflectionHelper.getSetter(clazz, field.getName(), field.getType())` must
-  exist and be public (`(mod | 1) != mod` ⇒ `SetterNotFoundException`).
+  exist and be public (`(mod | 1) != mod` ⇒ `SetterNotFoundException`). It runs only for
+  non-container fields (issue 28): a `List`/`Map` container field is exempt because the loader
+  fills the container returned by the getter in place (append semantics) and never calls a
+  setter for it — a setter is needed only when the getter returns `null` at load time, which
+  the loader reports with a managed `FieldReadException`. The exemption applies uniformly to
+  the load and dump validation contracts.
 - `GetterValidator` — a public no-argument getter must exist and its return type must equal the
   field type (`GetterNotFoundException`).
 - `ContainerValidator` — validates `ContainerSize`:

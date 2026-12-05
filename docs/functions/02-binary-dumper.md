@@ -155,7 +155,12 @@ the actual count (`size()` of the `List`/`Map` or the array length; null element
 counted, they do not implicitly reduce the actual size). A mismatch throws
 `FieldWriteException` naming the field, the expected and the actual count, before the first
 byte of the field — including its `SkipBytes` padding — is written, so an oversized or
-undersized container can no longer desynchronize the stream on load. Until-EOF containers
+undersized container can no longer desynchronize the stream on load. This check is also what
+coordinates the loader's append semantics (issue 28) with dumping: the loader appends the
+read elements to a pre-initialized container, so a `dump(load(...))` round-trip requires the
+pre-initialized container to be empty — a container grown by the append no longer matches the
+declared size and fails here with the managed `FieldWriteException` instead of writing an
+inconsistent stream. Until-EOF containers
 have no declared size and are written as-is; a null container is rejected by the field
 writer (the issue-12 null contract), so there is no element count to check. A container
 field without `@ContainerSize` is not checked either — it is a configuration error

@@ -54,9 +54,20 @@ injects the values through the JavaBean setters.
   injection callback — always fails the load with the original cause preserved, both at an
   element boundary and after a partial read; it is never swallowed as the normal end of the
   container nor misreported as a truncated stream.
-- Containers that already hold data are appended to: if the field's getter returns a `List` /
-  `Map`, the loader fills that same instance and no setter is called; a setter is only required
-  when the loader has to create the container itself.
+- Containers that already hold data are appended to (issue 28): if the field's getter returns
+  a `List`/`Map`, the loader fills that same instance and no setter is called — such a field
+  needs no setter at all and passes validation without one. A setter is only required when
+  the getter returns `null` and the loader has to create the container itself; that case
+  fails fast with a `FieldReadException` before any container byte is read from the stream.
+  A pre-initialized container that will receive elements must be mutable: an immutable one
+  (`List.of()`, `Map.of()`, `Collections.unmodifiableList`, ...) fails the load with a
+  `FieldReadException` naming the field and keeping the `UnsupportedOperationException` as
+  the cause — never a raw unchecked exception after a partial read. An immutable container
+  stays legal when the load adds no elements to it (e.g. a zero-size container). Because the
+  loader appends rather than replaces, a `dump(load(...))` round-trip requires an empty
+  pre-initialized container: a container grown by the append no longer matches the declared
+  `@ContainerSize`, and the dumper rejects it with a managed `FieldWriteException` (the
+  issue 06 size check) instead of writing an inconsistent stream.
 - `String` fields: three encodings, chosen by annotations. With `StringTerminator` the
   terminator byte (`StringTerminator.value()`, default `0`) ends the value. Otherwise, with
   `ContainerSize` the length is taken from the annotation. With neither annotation the field is
@@ -154,6 +165,7 @@ injects the values through the JavaBean setters.
   (`HasInheritor.java` is its deprecated predecessor, kept with default bridges)
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - resolves the inheritor class
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - copies read field values to the inheritor
+- src/test/java/annotate4j/core/tests/loader/PreinitializedContainerContractTest.java - TestNG test: the pre-initialized container contract — in-place append without a setter, immutable containers rejected with a managed `FieldReadException`, a null getter without a setter fails fast, `dump(load(...))` coordination with the issue-06 size check (issue 28)
 
 ### Related Functions
 - [Binary Dumper](./02-binary-dumper.md) - the write side of the same annotation model
@@ -224,13 +236,22 @@ with an unchecked `ClassCastException`.
 
 `GenericLoader.readMap(Field f)` mirrors `readList`: it obtains the existing map through
 `ReflectionHelper.getGetter(instance.getClass(), f.getName())`, otherwise creates a `new HashMap()`
-and, only in that case, stores it through
+and, only in that case, stores it through a setter resolved as
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` (the setter is
-looked up by the field's declared type). The pairs are read with
+looked up by the field's declared type). The setter is resolved before the read loop starts
+(issue 28): when the getter returned `null` and there is no setter to install the new
+container, the load fails fast with a `FieldReadException` explaining the situation before
+any pair is read from the stream. The pairs are read with
 `readContainerEntry(keyClass, f)` / `readContainerEntry(valueClass, f)` — with the container
 field, so a `LittleEndian` annotation on the map field applies to numeric keys and values
 (issue 09), the same endianness rule as for lists and arrays.
-`readList` follows the same "fill the existing list, set only when newly created" pattern. Inside
+`readList` follows the same "fill the existing list, set only when newly created" pattern,
+including the fail-fast setter resolution. Both loops wrap the container mutation
+(`list.add` / `map.put`, issue 28): an immutable container returned by the getter
+(`List.of()`, `Map.of()`, `Collections.unmodifiableList`, ...) raises a `FieldReadException`
+naming the class, the field and the element/pair index, with the
+`UnsupportedOperationException` kept as the cause — never a raw unchecked exception after a
+partial read. Inside
 a container, `readContainerEntry` handles numeric scalars, `String.class` (delegating to the
 private `readNullTerminatedString(byte terminator)` with terminator `0`, which reads bytes until
 the terminator and decodes them as ISO-8859-1), and otherwise nested annotated classes. An

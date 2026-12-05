@@ -80,7 +80,14 @@ public class OrderedFieldValidator implements Validator {
     }
 
     private void internalValidate(Class clazz, Field field) throws ValidationException {
-        new SetterValidator(field).validate(clazz);
+        if (!List.class.equals(field.getType()) && !Map.class.equals(field.getType())) {
+            // issue 28: a List/Map container field does not require a setter — the loader
+            // fills the container returned by the getter in place (append semantics) and
+            // never calls a setter for it; a setter is needed only when the getter returns
+            // null at load time, which the loader reports with a managed
+            // FieldReadException. Every other field type is always stored through a setter.
+            new SetterValidator(field).validate(clazz);
+        }
         new GetterValidator(field).validate(clazz);
         new ContainerValidator(field).validate(clazz);
     }
