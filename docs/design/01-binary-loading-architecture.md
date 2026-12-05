@@ -225,7 +225,8 @@ End-of-stream semantics (issue 14): `InputStreamLoader` wraps the input stream i
 counts every byte read or skipped; all loaders cloned from one root share the wrapper, so
 `GenericLoader.streamPosition()` is exact for nested structures and container elements. The
 container read loops record the position before each element; when an element read fails with
-an `EOFException` in the cause chain (`isEndOfStream`), an unchanged position means the end of
+a stream end-of-file (`isEndOfStream` — the `streamEof` marker of `FieldReadException`, issue
+03), an unchanged position means the end of
 stream is exactly at the element boundary — the normal termination of an until-EOF container —
 while an advanced position means the element is truncated and the load fails with
 `FieldReadException("Truncated stream: ...")` naming the container field
@@ -233,6 +234,17 @@ while an advanced position means the element is truncated and the load fails wit
 `EntrySizeSupportLoader` in annotate4j-classfile can mirror the behaviour). Over a raw
 `DataInput` without byte counting the partial-instance marker is the fallback truncation
 evidence. A sized container never treats end of stream as normal termination.
+
+Stream-EOF classification (issue 03): `FieldReadException` carries a `streamEof` marker
+(getter/setter) that is set only at the actual `DataInput` read boundaries — the
+`GenericLoader.readFailure(String, IOException)` wrapper used by the numeric read helpers,
+`readNullTerminatedString` and the `IOException` catch of `InputStreamLoader.readField` marks
+the failure when the caught exception is an `EOFException`, and `truncatedStreamException`
+keeps the marker because its cause is a genuine stream end. `isEndOfStream` checks only this
+marker and never scans the cause chain: an `EOFException` thrown by application code (a
+constructor, a setter, an injection callback) therefore fails the load with the original cause
+preserved instead of being swallowed as the normal end of an until-EOF container or
+misreported as a truncated stream.
 
 Zero-progress guard (issue 01): after every successfully read until-EOF element or map pair
 the loops compare `GenericLoader.progressMarker()` with the value recorded before the element
@@ -327,7 +339,10 @@ defaults.
 
 ### Error handling
 - `FieldReadException` (src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java)
-  carries an optional `partialCreatedInstance` (getter/setter). `InputStreamLoader.load()` sets
+  carries an optional `partialCreatedInstance` (getter/setter) and a `streamEof` marker
+  (getter/setter, issue 03 — set only at actual `DataInput` read boundaries; the until-EOF
+  loops classify end of stream by this marker, never by a cause-chain scan).
+  `InputStreamLoader.load()` sets
   it when the stream ends while a top-level structure is partially read — at least one field
   read (`i > 0`), or an inheritor load after a `ClassSwitcher` switch (`parent != null`): the
   parent fields were read before the switch, so an end of stream on the very first inheritor
@@ -466,7 +481,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/annotation/SkipBytes.java - bytes to skip before a field
 - src/main/java/annotate4j/core/bin/annotation/FieldOrder.java - field ordering metadata
 - src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - byte order metadata
-- src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance
+- src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance and stream-EOF marker
 
 ---
 *Last updated: 2026-12-05*

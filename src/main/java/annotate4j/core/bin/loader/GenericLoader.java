@@ -111,7 +111,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             readByteCount[0]++; // the terminator byte itself
             return buf.toString(StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
-            throw new FieldReadException("Can not read bytes for null-terminated string", e);
+            throw readFailure("Can not read bytes for null-terminated string", e);
         }
     }
 
@@ -452,18 +452,30 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     /**
-     * True when the failure was caused by an end of stream: an {@code EOFException} found
-     * anywhere in the cause chain of the {@code FieldReadException}.
+     * True when the failure was caused by a genuine end of the stream: the
+     * {@link FieldReadException#isStreamEof() streamEof marker} set at an actual
+     * {@code DataInput} read boundary (see {@link #readFailure(String, IOException)}). The
+     * cause chain is deliberately NOT searched for an {@code EOFException} (issue 03):
+     * application code — a constructor, a setter, an injection callback — may throw one, and
+     * such a failure must fail the load, not terminate an until-EOF container as if the
+     * stream ended.
      */
     protected boolean isEndOfStream(FieldReadException fre) {
-        Throwable cause = fre;
-        while (cause != null) {
-            if (cause instanceof EOFException) {
-                return true;
-            }
-            cause = cause.getCause();
-        }
-        return false;
+        return fre.isStreamEof();
+    }
+
+    /**
+     * Wraps an {@code IOException} caught at an actual {@code DataInput} read boundary into
+     * a {@code FieldReadException}, marking it as a genuine end of stream when the cause is
+     * an {@code EOFException} (issue 03). Only failures wrapped here — and propagated
+     * unchanged through the load tree — are classified as the end of the stream by
+     * {@link #isEndOfStream(FieldReadException)}; an {@code EOFException} anywhere else in a
+     * cause chain belongs to application code and is never stream EOF.
+     */
+    protected static FieldReadException readFailure(String message, IOException e) {
+        FieldReadException fre = new FieldReadException(message, e);
+        fre.setStreamEof(e instanceof EOFException);
+        return fre;
     }
 
     /**
@@ -487,9 +499,13 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * stream is truncated and the container can not be completed (issue 14).
      */
     protected FieldReadException truncatedStreamException(Field f, long elementIndex, FieldReadException cause) {
-        return new FieldReadException("Truncated stream: unexpected end of stream in the middle of element "
+        FieldReadException fre = new FieldReadException("Truncated stream: unexpected end of stream in the middle of element "
                 + elementIndex + " of container field " + f.getName() + " in class "
                 + instance.getClass().getName(), cause);
+        // the stream genuinely ended (the cause is a stream-EOF failure): keep the marker so
+        // that an outer until-EOF container classifies this element as truncated too (issue 03)
+        fre.setStreamEof(true);
+        return fre;
     }
 
     /**
@@ -595,7 +611,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 return readByte();
             }
         } catch (IOException e) {
-            throw new FieldReadException("Can not read field type " + fieldType.getName(), e);
+            throw readFailure("Can not read field type " + fieldType.getName(), e);
         }
         return null;
     }

@@ -40,6 +40,11 @@ injects the values through the JavaBean setters.
   loop would otherwise never see the end of stream and would grow the container until the
   heap is exhausted. Over a raw `DataInput` — where no byte position is available — progress
   is measured by a read-operation byte counter shared by the whole loader tree.
+- Only a genuine end of the stream terminates an until-EOF container (issue 03): an
+  `EOFException` thrown by application code — an element constructor, a setter or an
+  injection callback — always fails the load with the original cause preserved, both at an
+  element boundary and after a partial read; it is never swallowed as the normal end of the
+  container nor misreported as a truncated stream.
 - Containers that already hold data are appended to: if the field's getter returns a `List` /
   `Map`, the loader fills that same instance and no setter is called; a setter is only required
   when the loader has to create the container itself.
@@ -229,8 +234,8 @@ raises `WrongContainerSizeFieldException`.
 Until-EOF termination is decided per element in `readList`/`readMap`/`readArray`: before each
 element the loader records `streamPosition()` — the byte count of the `CountingInputStream`
 wrapper that `InputStreamLoader` puts around the input stream and that all loaders of one
-clone tree share. When the element read fails and an `EOFException` is found anywhere in the
-cause chain (`isEndOfStream`), the position is compared: unchanged means the end of stream is
+clone tree share. When the element read fails with a genuine stream end of file
+(`isEndOfStream`), the position is compared: unchanged means the end of stream is
 exactly at the element boundary and the container terminates normally; advanced means the
 element was cut in half and the load fails with
 `FieldReadException("Truncated stream: unexpected end of stream in the middle of element ...")`
@@ -238,6 +243,16 @@ naming the container field. When the loader was created over a raw `DataInput` w
 counting, the partial-instance marker of the nested load is the fallback evidence of a
 partially read element. A sized container never treats end of stream as normal termination:
 the `FieldReadException` propagates unchanged.
+
+The end-of-stream classification uses the `streamEof` marker of `FieldReadException`
+(issue 03), set only at the actual `DataInput` read boundaries: the numeric read helpers,
+`readNullTerminatedString` and the `IOException` catch of `readField` wrap a caught
+`EOFException` via `GenericLoader.readFailure(String, IOException)`, and
+`truncatedStreamException` keeps the marker so an outer until-EOF container still classifies
+a nested truncated element as truncation. `isEndOfStream` checks only this marker and never
+scans the cause chain, so an `EOFException` thrown by application code (a constructor, a
+setter, an injection callback) fails the load with the original cause preserved instead of
+terminating the container or being misreported as truncation.
 
 Zero progress is rejected per element in the same loops (issue 01): after every successfully
 read until-EOF element or map pair the loader compares `progressMarker()` with the value

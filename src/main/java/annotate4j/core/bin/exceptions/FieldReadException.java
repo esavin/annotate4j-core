@@ -6,6 +6,15 @@ package annotate4j.core.bin.exceptions;
 public class FieldReadException extends Exception {
 
     private Object partialCreatedInstance;
+    /**
+     * True when this exception was raised because the end of the stream was reached while
+     * reading from the {@code DataInput} (issue 03). The marker is set only at the actual
+     * read boundaries of the loader, so an {@code EOFException} thrown by application code
+     * (a constructor, a setter, an injection callback) is never mistaken for the end of the
+     * stream. The until-EOF container loops and the partial-instance logic use this marker —
+     * not a cause-chain scan — to classify the failure.
+     */
+    private boolean streamEof;
 
     /**
      * Constructs a new exception with <code>null</code> as its detail message.
@@ -69,5 +78,13 @@ public class FieldReadException extends Exception {
 
     public void setPartialCreatedInstance(Object partialCreatedInstance) {
         this.partialCreatedInstance = partialCreatedInstance;
+    }
+
+    public boolean isStreamEof() {
+        return streamEof;
+    }
+
+    public void setStreamEof(boolean streamEof) {
+        this.streamEof = streamEof;
     }
 }

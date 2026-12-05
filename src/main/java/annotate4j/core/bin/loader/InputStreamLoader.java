@@ -101,7 +101,10 @@ public class InputStreamLoader extends GenericLoader {
                 readClassInstance(f);
             }
         } catch (IOException e) {
-            throw new FieldReadException("Can not read " + fieldType.getName() + " from DataInput", e);
+            // an IOException caught here comes from an actual DataInput read (a sized array
+            // or string read, skipBytes): mark a genuine end of stream so the until-EOF
+            // container loops can classify it (issue 03)
+            throw readFailure("Can not read " + fieldType.getName() + " from DataInput", e);
         }
 
 
