@@ -489,7 +489,12 @@ defaults.
   verifies a sized `List`/`Map`/array field before writing it: the actual element count
   (counting null elements) must equal the size `getContainerReadSpec` resolves for the
   loader, otherwise the dump fails with a `FieldWriteException` before the field's first
-  byte, so an oversized or undersized container can not desynchronize the load. Array shapes with no stream
+  byte, so an oversized or undersized container can not desynchronize the load. Since
+  issue 14 a sized `String` field goes through the same check with the same size
+  algorithm: its encoded ISO-8859-1 byte length must equal the byte count the loader reads
+  (`readString` reads exactly `getContainerReadSpec(f).size()` bytes), otherwise the dump
+  fails with a `FieldWriteException` naming the field path and the expected/actual byte
+  count — the value is never padded or truncated. Array shapes with no stream
   representation — `boolean`/`char`/`float`/`double` arrays and arrays as container
   elements (nested arrays, which `readClassInstance` can not instantiate) — are rejected
   by the dumper with a `FieldWriteException` instead of being silently written as zero

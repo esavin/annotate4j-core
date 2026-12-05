@@ -39,8 +39,9 @@ import java.util.Map;
  * charset. A {@code String} field is followed by the terminator byte the loader expects:
  * the {@link StringTerminator} value when the field carries that annotation, the default
  * {@code 0} otherwise. A {@link ContainerSize} string field is written as-is with no
- * terminator; the dumper does not pad or truncate it, so its byte length must match the
- * container size for the stream to stay in sync. String elements of lists, arrays and maps
+ * terminator; its encoded byte length is verified against the declared size before the
+ * first byte is written (issue 14 — a mismatch is rejected, never padded or truncated),
+ * so the stream stays in sync. String elements of lists, arrays and maps
  * are always written with the {@code 0} terminator because the loader reads them as
  * null-terminated.
  *
@@ -541,11 +542,20 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * compare. Null elements count toward the actual size — they must not implicitly
      * reduce it (issue-12 requirement: a size mismatch must not be masked by declaring
      * {@code @ContainerSize} equal to the number of non-null elements).
+     *
+     * <p>Issue 14: a sized {@code String} field goes through the same check with the byte
+     * length as the actual size — the number of ISO-8859-1 bytes the string policy
+     * produces (issue 13), not {@code String.length()} — because the loader reads exactly
+     * the declared number of bytes. A shorter or longer value is rejected with a
+     * {@link FieldWriteException} naming the field path and the expected/actual byte
+     * count; nothing is padded or truncated silently. A string that can not be encoded at
+     * all is rejected by the strict encoding policy before the length comparison.
      */
     private void checkContainerSize(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, FieldWriteException {
         Class fieldType = f.getType();
-        if (!fieldType.equals(List.class) && !fieldType.equals(Map.class) && !fieldType.isArray()) {
+        boolean sizedString = fieldType.equals(String.class);
+        if (!sizedString && !fieldType.equals(List.class) && !fieldType.equals(Map.class) && !fieldType.isArray()) {
             return;
         }
         ContainerSize cs = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
@@ -565,14 +575,29 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             return;
         }
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
-        Object container = m.invoke(instance);
-        if (container == null) {
+        Object value = m.invoke(instance);
+        if (value == null) {
             // a null container is rejected by the field writer (the issue-12 null
             // contract), so there is no element count to compare
             return;
         }
         long expected = getExpectedContainerSize(f, cs);
-        long actual = actualContainerSize(container);
+        if (sizedString) {
+            // issue 14: the loader reads exactly the declared number of bytes, so the
+            // ENCODED byte length (not String.length()) must match; the strict encoder
+            // rejects an unencodable value here, before any length comparison
+            long actual = encodeString((String) value, fieldPath(f)).length;
+            if (actual != expected) {
+                throw new FieldWriteException("Fixed-size string length mismatch for field " + fieldPath(f)
+                        + " of class " + instance.getClass().getName() + ": expected " + expected
+                        + " byte(s) declared by @ContainerSize, actual " + actual
+                        + " ISO-8859-1 byte(s); the string is rejected before its first byte is"
+                        + " written so the stream can not be desynchronized, and it is neither"
+                        + " padded nor truncated silently (issue 14)");
+            }
+            return;
+        }
+        long actual = actualContainerSize(value);
         if (actual != expected) {
             throw new FieldWriteException("Container size mismatch for field " + f.getName()
                     + " of class " + instance.getClass().getName() + ": expected " + expected

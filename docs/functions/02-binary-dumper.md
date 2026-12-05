@@ -24,7 +24,9 @@ structure read with the loader can be written back in the same layout.
   `CodingErrorAction.REPORT`, never the platform default charset), followed by the
   terminator byte the loader expects: the `StringTerminator.value()` when the field
   carries that annotation, the default `0` otherwise; a `ContainerSize` string field is
-  written as-is, without a terminator. String representability (issue 13): a string that
+  written as-is, without a terminator, and its encoded byte length is verified against the
+  declared size before the first byte is written (issue 14). String representability
+  (issue 13): a string that
   has no ISO-8859-1 representation (a character above U+00FF) or whose ENCODED bytes
   contain the active terminator byte is rejected with a `FieldWriteException` naming the
   field path, in every string position (field, `String[]` element, `List<String>`
@@ -59,7 +61,11 @@ structure read with the loader can be written back in the same layout.
   element count (`size()`/array length, counting null elements) must equal the size the
   loader will read, otherwise the dump fails with a `FieldWriteException` naming the field,
   the expected and the actual count — before the first byte of the field is written.
-  Until-EOF containers have no declared size and are written as-is.
+  Until-EOF containers have no declared size and are written as-is. A sized `String` field
+  goes through the same check with the same size algorithm (issue 14): its encoded
+  ISO-8859-1 byte length (not `String.length()`) must equal the declared byte length,
+  otherwise the dump fails with a `FieldWriteException` naming the field path and the
+  expected/actual byte count; the value is never padded or truncated silently.
 - A field annotated with `SkipBytes` is preceded by the configured number of zero bytes (the
   literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
   mirroring the loader's skip. The dynamic-count rules are the loader's rules (issue 10): a
@@ -149,7 +155,14 @@ rejected by the validator (`MissingContainerSizeException`). Null elements count
 the actual size, so a size mismatch can not be masked by declaring `@ContainerSize` equal
 to the number of non-null elements (issue-12 requirement); a sized container whose raw
 size matches but which contains a null element passes the size check and is then rejected
-at the null element itself.
+at the null element itself. A sized `String` field (issue 14) is verified by the same
+`checkContainerSize` with the same expected-size algorithm: the actual size is the number
+of ISO-8859-1 bytes the string policy produces (`encodeString`, issue 13), not
+`String.length()`, because the loader reads exactly the declared number of bytes. A shorter
+or longer value is rejected with a `FieldWriteException` naming the field path and the
+expected/actual byte count before the field's first byte — the dumper never pads or
+truncates a fixed-size string — and a value with no ISO-8859-1 representation is rejected
+by the strict encoder before the length comparison.
 
 String encoding (issues 10, 13): every string — field values, prefix/postfix literals and
 list/array/map elements — is written as ISO-8859-1 bytes, which is
@@ -157,8 +170,8 @@ byte-for-byte symmetric with the loader's `new String(bytes, StandardCharsets.IS
 decoding and independent of the platform default charset. `DataOutput.writeBytes` is no
 longer used anywhere. `writeString(Field f)` appends the terminator the
 loader expects: `StringTerminator.value()` when present, nothing for a `ContainerSize`
-string (the caller must make the byte length match the fixed size — the dumper does not
-pad or truncate), and the default `0` otherwise. Container string elements
+string (whose byte length `checkContainerSize` verifies against the declared size —
+issue 14; the dumper does not pad or truncate), and the default `0` otherwise. Container string elements
 (`writeContainerElement`) always get the `0` terminator because
 `GenericLoader.readContainerEntry` reads them null-terminated. String representability
 (issue 13): values are encoded by `encodeString(String, String)` with a strict
