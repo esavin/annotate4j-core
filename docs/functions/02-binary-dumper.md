@@ -16,8 +16,10 @@ structure read with the loader can be written back in the same layout.
 - Big-endian by default; a `short`/`Short`, `int`/`Integer` or `long`/`Long` field annotated with
   `LittleEndian` is written with its bytes reversed (`Short.reverseBytes`,
   `Integer.reverseBytes`, `Long.reverseBytes`) before `writeShort`/`writeInt`/`writeLong`.
-  The same applies element-wise to `short[]`, `int[]` and `long[]` fields annotated with
-  `LittleEndian`.
+  The same applies element-wise to every numeric container annotated with `LittleEndian`
+  (issue 09): `short[]`/`int[]`/`long[]` fields, boxed numeric arrays (`Short[]`,
+  `Integer[]`, `Long[]`), numeric `List` elements and numeric `Map` keys/values, sized and
+  until-EOF containers alike.
 - `String` fields are written as ISO-8859-1 bytes (`String.getBytes(StandardCharsets.ISO_8859_1)`),
   never with the platform default charset, followed by the terminator byte the loader expects:
   the `StringTerminator.value()` when the field carries that annotation, the default `0`
@@ -32,7 +34,9 @@ structure read with the loader can be written back in the same layout.
   arrays such as `Item[][]` or `List<Item[]>` — the loader can not instantiate array
   classes).
 - `List` elements are written recursively; `String` elements directly (as ISO-8859-1 bytes plus
-  the `0` terminator, because the loader reads string entries as null-terminated), other
+  the `0` terminator, because the loader reads string entries as null-terminated) and bare
+  `Byte`/`Short`/`Integer`/`Long` elements directly (in the byte order of the container
+  field, issue 09), other
   elements through a cloned `OutputStreamBuilder`. Null list elements can not be represented
   in the stream and are skipped silently (documented behavior).
 - `Map` fields are written by iterating `entrySet()` and writing each key and each value
@@ -158,12 +162,14 @@ like the loader (non-zero `value()` wins, otherwise the getter named by `fieldNa
 with the same unsigned-byte reinterpretation of a negative counter) and writes that many
 zero bytes before the field value, so a padded field round-trips.
 
-Round-trip symmetry and remaining asymmetries: with the encoding, terminator, `Map`,
+Round-trip symmetry and the remaining asymmetry: with the encoding, terminator, `Map`,
 `long[]`, object-array and `SkipBytes` support above, `load(dump(x))` reproduces `x` for
-all supported field types (see `src/test/java/annotate4j/core/tests/roundtrip/`). Two divergences remain
+all supported field types (see `src/test/java/annotate4j/core/tests/roundtrip/`).
+`@LittleEndian` is honored symmetrically on both sides (issue 09): scalar fields, primitive
+and boxed numeric arrays, numeric lists and numeric map keys/values are written and read in
+the declared byte order, sized and until-EOF containers alike. One divergence remains
 by design: `FieldPrefix`/`FieldPostfix` bytes are written but ignored by the loader, so
-prefixed/postfixed fields do not round-trip; and `@LittleEndian` on array fields is honored
-by the dumper element-wise but ignored by the loader, which always reads arrays big-endian.
+prefixed/postfixed fields do not round-trip.
 
 Byte order: `isBigEndian(Field)` returns `false` when
 `f.getDeclaredAnnotation(LittleEndian.class) != null`. `writeNumber(Field f)` passes the flag to
@@ -171,7 +177,11 @@ Byte order: `isBigEndian(Field)` returns `false` when
 `writeLong(Field f, boolean bigEndian)`, and `writeArray(Field f, Class type)` passes it to
 `writeShortArray(Field f, boolean bigEndian)` / `writeIntArray(Field f, boolean bigEndian)` /
 `writeLongArray(Field f, boolean bigEndian)`,
-where every element is reversed with `Short.reverseBytes`/`Integer.reverseBytes`/`Long.reverseBytes`. The flag does
+where every element is reversed with `Short.reverseBytes`/`Integer.reverseBytes`/`Long.reverseBytes`.
+`writeContainerElement` passes the same flag to `writeContainerNumber(Number, boolean)`
+(issue 09), so a `Byte`/`Short`/`Integer`/`Long` element of a list, map or object array is
+written in the byte order of the container field instead of going through a cloned builder
+without the field context. The flag does
 not apply to `writeByte(Field f)` (single byte, no order) or `writeByteArray(Field f)`. The
 getter-less `writeNumber()`/`writeInt()`/`writeShort()`/`writeLong()` path
 used when `dump` receives a bare `Number` is likewise always big-endian. Values are read through

@@ -45,8 +45,11 @@ registry of descriptors and no default loader factory.
 src/main/java/annotate4j/core/annotation/ (prefix/postfix)
 **Purpose:** the only place where layout is expressed.
 - `FieldOrder` (`int index()`, `@Target(FIELD)`) — position of the field in the byte stream.
-- `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order (on dump also
-  applied element-wise to `short[]`, `int[]` and `long[]` fields).
+- `LittleEndian` (`@Target(FIELD)`) — reverse `short`/`int`/`long` byte order. One uniform
+  rule on both the load and the dump side (issue 09): scalar fields, primitive and boxed
+  numeric arrays, numeric `List` elements and numeric `Map` keys/values, sized and
+  until-EOF containers alike; `byte` and non-numeric positions have no byte order, so the
+  annotation is a no-op there.
 - `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`,
   `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count),
   `fieldName()` (a counter field), or `untilEof() = true` (read until the end of the
@@ -184,9 +187,10 @@ key and value class, obtains the target map from the getter (an existing `Map` i
 otherwise allocates `new HashMap()` and stores it with a setter resolved as
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` — the setter is looked
 up by the field's declared type. Pairs are read with
-`readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)`, i.e. with a `null`
-`Field`, which is why `readContainerEntry` guards the `LittleEndian` test with `f != null` and why
-map keys/values are always big-endian. One pair is one element for the end-of-stream boundary
+`readContainerEntry(keyClass, f)` / `readContainerEntry(valueClass, f)`, i.e. with the
+container field, so a `LittleEndian` annotation on the map field applies to numeric keys and
+values (issue 09) — the same endianness rule as for lists and arrays, centralized in
+`GenericLoader.isBigEndian(Field)`. One pair is one element for the end-of-stream boundary
 check: for an until-EOF map an `EOFException` before the key of the next pair terminates the map
 normally, while an end of stream after the pair has started (a complete key without its value,
 or a cut-off key) fails the load with a truncated-stream `FieldReadException` (issue 14 —
@@ -463,9 +467,12 @@ defaults.
   representation — `boolean`/`char`/`float`/`double` arrays and arrays as container
   elements (nested arrays, which `readClassInstance` can not instantiate) — are rejected
   by the dumper with a `FieldWriteException` instead of being silently written as zero
-  bytes. Two divergences remain by design:
-  `FieldPrefix`/`FieldPostfix` are dump-only, and `@LittleEndian` on array fields is honored
-  by the dumper but ignored by the loader, which always reads arrays big-endian.
+  bytes. `@LittleEndian` is part of the symmetry (issue 09): the dumper reverses the bytes
+  of every numeric element (primitive and boxed arrays, lists, map keys/values, sized and
+  until-EOF alike) and the loader reads them reversed — previously the loader always read
+  arrays big-endian and the dumper wrote boxed-array/list/map elements big-endian for lack
+  of the field context. One divergence remains by design:
+  `FieldPrefix`/`FieldPostfix` are dump-only.
 
 ## Source Files
 

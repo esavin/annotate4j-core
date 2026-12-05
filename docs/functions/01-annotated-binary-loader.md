@@ -13,8 +13,12 @@ injects the values through the JavaBean setters.
 - Field-by-field reading in the explicit order given by the `FieldOrder` annotation
   (`FieldOrder.index()`), because reflection does not define field order.
 - Scalar types `byte`, `short`, `int`, `long` (and their boxed forms) read from a `DataInput`.
-- Big-endian by default; a field annotated with `LittleEndian` is read reversed.
-- Arrays of `byte`/`short`/`int`/`long` (always read big-endian), `String[]` arrays
+- Big-endian by default; a field annotated with `LittleEndian` is read reversed. The rule is
+  uniform (issue 09): it covers scalar fields, primitive and boxed numeric arrays, numeric
+  `List` elements and numeric `Map` keys/values, sized and until-EOF containers alike;
+  `byte` and non-numeric positions have no byte order, so the annotation is a no-op there.
+- Arrays of `byte`/`short`/`int`/`long` (each element read in the byte order declared by the
+  field's `LittleEndian` annotation, big-endian by default), `String[]` arrays
   (each element read as a null-terminated string, mirroring the dumper) and arrays of
   nested annotated classes (each element read as a nested class instance, mirroring the
   dumper), and `List<T>`
@@ -181,8 +185,9 @@ recognised; `readList` takes the element type from the field's generic parameter
 and, only in that case, stores it through
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` (the setter is
 looked up by the field's declared type). The pairs are read with
-`readContainerEntry(keyClass, null)` / `readContainerEntry(valueClass, null)` — with a `null`
-`Field`, so no `LittleEndian` annotation applies to map entries and they are always big-endian.
+`readContainerEntry(keyClass, f)` / `readContainerEntry(valueClass, f)` — with the container
+field, so a `LittleEndian` annotation on the map field applies to numeric keys and values
+(issue 09), the same endianness rule as for lists and arrays.
 `readList` follows the same "fill the existing list, set only when newly created" pattern. Inside
 a container, `readContainerEntry` handles numeric scalars, `String.class` (delegating to the
 private `readNullTerminatedString(byte terminator)` with terminator `0`, which reads bytes until
@@ -207,10 +212,11 @@ Loader ↔ dumper contract (issue 10): all string bytes on both sides are ISO-88
 the result never depends on the platform default charset; the dumper writes the terminator
 this loader expects (`StringTerminator.value()`, default `0`, none for `ContainerSize`
 strings) and mirrors `SkipBytes` with zero bytes, `Map` and `long[]`, so `load(dump(x))`
-reproduces `x` for all supported field types. Note that `FieldPrefix`/`FieldPostfix` are
+reproduces `x` for all supported field types. `@LittleEndian` is honored symmetrically on
+both sides (issue 09): the dumper reverses the bytes of every numeric element and this
+loader reads them reversed, for primitive and boxed arrays, lists and maps, sized and
+until-EOF alike. Note that `FieldPrefix`/`FieldPostfix` are
 dump-only metadata: this loader never reads them, so prefixed fields do not round-trip.
-`@LittleEndian` on an array field is likewise dump-only: the dumper reverses the bytes of
-every element, while this loader always reads arrays big-endian.
 Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
 the format is byte-oriented, one byte per char.
 
@@ -286,7 +292,11 @@ used as the count (a negative value in the range -1 to -255 is likewise reinterp
 unsigned byte with `l & 0xFF`).
 
 Endianness is decided per field in `GenericLoader.readContainerEntry` and
-`InputStreamLoader.readField` by testing `f.getDeclaredAnnotation(LittleEndian.class)`;
+`InputStreamLoader.readField` by testing `f.getDeclaredAnnotation(LittleEndian.class)`
+(centralized in `GenericLoader.isBigEndian(Field)`, issue 09); the sized primitive array
+readers (`readShortArray`/`readIntArray`/`readLongArray`) take the same flag from the field,
+and `readArrayUntilEof` and `readMap` pass the container field to `readContainerEntry`, so
+one rule covers scalars, arrays, lists and maps.
 `Long.reverseBytes`, `Integer.reverseBytes` and `Short.reverseBytes` implement it.
 
 Injection is resolved per field in `InputStreamLoader.load()` by two

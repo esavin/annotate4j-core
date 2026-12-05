@@ -76,11 +76,13 @@ import java.util.Map;
  * {@code @FieldOrder} fields are all rejected with a {@link FieldWriteException} instead
  * of a silently successful empty write.
  *
- * <p>Known remaining asymmetries (documented, not bugs): {@code FieldPrefix} /
- * {@code FieldPostfix} bytes are written here but ignored by the loader, so prefixed fields
- * do not round-trip; {@code @LittleEndian} on {@code int[]}/{@code short[]}/{@code long[]}
- * fields is honored here element-wise but ignored by the loader, which always reads arrays
- * big-endian.
+ * <p>Endianness (issue 09): {@code @LittleEndian} is honored on both sides with one rule —
+ * scalar {@code short}/{@code int}/{@code long} fields, primitive and boxed numeric arrays,
+ * numeric list elements and numeric map keys/values are byte-reversed element-wise, sized
+ * and until-EOF containers alike; {@code byte} and non-numeric positions have no byte order
+ * and the annotation is a no-op there. The one known remaining asymmetry (documented, not a
+ * bug): {@code FieldPrefix} / {@code FieldPostfix} bytes are written here but ignored by the
+ * loader, so prefixed fields do not round-trip.
  *
  * @author Eugene Savin
  */
@@ -537,11 +539,15 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * Writes one container element (a list element, a map key/value or an object-array
      * element) the way the loader reads it back: a {@code String} element as ISO-8859-1
      * bytes plus the null terminator ({@code readContainerEntry} always reads string
-     * entries null-terminated), any other element through a cloned builder. Null elements
-     * are skipped silently - they can not be represented in the stream (documented issue-10
-     * behavior). An array element is rejected with {@link FieldWriteException}: the loader
-     * reads container entries through {@code readClassInstance}, which can not instantiate
-     * array classes, so writing nothing would silently desynchronize the stream.
+     * entries null-terminated); a {@code Byte}/{@code Short}/{@code Integer}/{@code Long}
+     * element as a bare number in the byte order of the container field (issue 09:
+     * {@code @LittleEndian} applies to numeric container elements, sized and until-EOF
+     * alike, mirroring {@code readContainerEntry}); any other element through a cloned
+     * builder. Null elements are skipped silently - they can not be represented in the
+     * stream (documented issue-10 behavior). An array element is rejected with
+     * {@link FieldWriteException}: the loader reads container entries through
+     * {@code readClassInstance}, which can not instantiate array classes, so writing
+     * nothing would silently desynchronize the stream.
      */
     private void writeContainerElement(Field f, Object obj) throws IOException, FieldWriteException {
         if (obj == null) {
@@ -558,6 +564,12 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (obj instanceof String) {
             out.write(((String) obj).getBytes(StandardCharsets.ISO_8859_1));
             out.writeByte(0);
+        } else if (obj instanceof Byte || obj instanceof Short || obj instanceof Integer || obj instanceof Long) {
+            // numeric container elements are written with the byte order of the container
+            // field (issue 09): previously they went through a cloned builder without the
+            // field context and were always written big-endian, while the loader honored
+            // @LittleEndian of the field
+            writeContainerNumber((Number) obj, isBigEndian(f));
         } else {
             DumpBuilder builder;
             try {
@@ -568,6 +580,36 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             builder.dump(obj);
         }
         writePostfix(f, false);
+    }
+
+    /**
+     * Writes one numeric container element in the byte order of the container field
+     * (issue 09): big-endian by default, byte-reversed for a {@code @LittleEndian}
+     * container, mirroring the field writers. A {@code Byte} element has no byte order
+     * and is written as-is.
+     */
+    private void writeContainerNumber(Number n, boolean bigEndian) throws IOException {
+        if (n instanceof Long) {
+            long l = n.longValue();
+            if (!bigEndian) {
+                l = Long.reverseBytes(l);
+            }
+            out.writeLong(l);
+        } else if (n instanceof Integer) {
+            int i = n.intValue();
+            if (!bigEndian) {
+                i = Integer.reverseBytes(i);
+            }
+            out.writeInt(i);
+        } else if (n instanceof Short) {
+            short s = n.shortValue();
+            if (!bigEndian) {
+                s = Short.reverseBytes(s);
+            }
+            out.writeShort(s);
+        } else {
+            out.writeByte(n.intValue());
+        }
     }
 
     private boolean writeArray(Field f, Class type) throws NoSuchMethodException,
@@ -605,10 +647,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * element through {@link #writeContainerElement}, the same per-element mechanism
      * {@code writeList} uses, mirroring the loader's {@code readArray} /
      * {@code readContainerEntry} path, which reads every non-primitive, non-{@code String}
-     * element as a nested class instance. {@code @LittleEndian} does not apply: container
-     * elements are written through a cloned builder without the field context, exactly like
-     * list elements. A null array writes nothing (the same as a null list); null elements
-     * are skipped silently, the documented container behavior.
+     * element as a nested class instance. {@code @LittleEndian} of the field applies
+     * element-wise to boxed numeric elements (issue 09), exactly like to list elements. A
+     * null array writes nothing (the same as a null list); null elements are skipped
+     * silently, the documented container behavior.
      */
     private boolean writeObjectArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {

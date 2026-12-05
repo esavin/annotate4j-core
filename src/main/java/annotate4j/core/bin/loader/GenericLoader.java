@@ -168,13 +168,13 @@ public abstract class GenericLoader implements Loader, Cloneable {
             }
 
             if (elementType.equals(int.class)) {
-                obj = readIntArray(containerSize);
+                obj = readIntArray(containerSize, isBigEndian(f));
             } else if (elementType.equals(byte.class)) {
                 obj = readByteArray(containerSize);
             } else if (elementType.equals(short.class)) {
-                obj = readShortArray(containerSize);
+                obj = readShortArray(containerSize, isBigEndian(f));
             } else if (elementType.equals(long.class)) {
-                obj = readLongArray(containerSize);
+                obj = readLongArray(containerSize, isBigEndian(f));
             } else {
                 Object[] objectArray = (Object[]) Array.newInstance(elementType, (int) containerSize);
                 for (int i = 0; i < containerSize; i++) {
@@ -198,9 +198,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * until the end of the stream and then converted to the array type, so until-EOF reading
      * works uniformly for arrays, lists and maps. An end of stream exactly between two
      * elements terminates the array; an end of stream in the middle of an element raises a
-     * truncated-stream {@code FieldReadException}. Elements are read like list elements
-     * except that the {@code LittleEndian} annotation of the field is not applied: arrays
-     * are always read big-endian, consistently with the sized array readers.
+     * truncated-stream {@code FieldReadException}. Elements are read exactly like list
+     * elements (issue 09): the {@code LittleEndian} annotation of the field applies to
+     * numeric elements, the same endianness rule as for sized arrays, lists and maps.
      */
     private Object readArrayUntilEof(Field f, Class elementType) throws FieldReadException {
         List<Object> elements = new ArrayList<>();
@@ -210,7 +210,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             long progressStart = progressMarker();
             Object o;
             try {
-                o = readContainerEntry(elementType, null);
+                o = readContainerEntry(elementType, f);
             } catch (FieldReadException fre) {
                 if (isEndOfStream(fre)) {
                     if (isTruncatedElement(elementStart, fre)) {
@@ -246,33 +246,40 @@ public abstract class GenericLoader implements Loader, Cloneable {
         return bArray;
     }
 
-    private long[] readLongArray(long containerSize) throws IOException {
+    private long[] readLongArray(long containerSize, boolean bigEndian) throws IOException {
         long[] lArray = new long[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             long i = in.readLong();
             readByteCount[0] += 8;
+            if (!bigEndian) {
+                i = Long.reverseBytes(i);
+            }
             lArray[l] = i;
         }
         return lArray;
     }
 
-    private short[] readShortArray(long containerSize) throws IOException {
+    private short[] readShortArray(long containerSize, boolean bigEndian) throws IOException {
         short[] sArray = new short[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             int i = in.readUnsignedShort();
             readByteCount[0] += 2;
-
+            if (!bigEndian) {
+                i = Short.reverseBytes((short) i);
+            }
             sArray[l] = (short) i;
         }
         return sArray;
     }
 
-    private int[] readIntArray(long containerSize) throws IOException {
+    private int[] readIntArray(long containerSize, boolean bigEndian) throws IOException {
         int[] iArray = new int[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             int i = in.readInt();
             readByteCount[0] += 4;
-
+            if (!bigEndian) {
+                i = Integer.reverseBytes(i);
+            }
             iArray[l] = i;
         }
         return iArray;
@@ -683,8 +690,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
             Object key;
             Object value;
             try {
-                key = readContainerEntry(keyClass, null);
-                value = readContainerEntry(valueClass, null);
+                // the field is passed so that @LittleEndian applies to numeric keys and
+                // values (issue 09), the same endianness rule as for lists and arrays
+                key = readContainerEntry(keyClass, f);
+                value = readContainerEntry(valueClass, f);
             } catch (FieldReadException fre) {
                 if (untilEof && isEndOfStream(fre)) {
                     if (isTruncatedElement(pairStart, fre)) {
@@ -779,17 +788,25 @@ public abstract class GenericLoader implements Loader, Cloneable {
 
     }
 
+    /**
+     * The single endianness rule of the loader (issue 09): a field is big-endian unless it
+     * carries {@code @LittleEndian}. The rule is applied uniformly to scalar fields, to
+     * primitive and boxed numeric arrays (sized and until-EOF alike), to numeric list
+     * elements and to numeric map keys/values, so {@code load(dump(x))} reproduces
+     * {@code x} for every supported combination. A {@code null} field (no annotation
+     * context) is big-endian.
+     */
+    private static boolean isBigEndian(Field f) {
+        return f == null || f.getDeclaredAnnotation(LittleEndian.class) == null;
+    }
+
     protected Object readContainerEntry(Class clazz, Field f) throws FieldReadException {
         Object o;
         if (clazz.equals(int.class) || clazz.equals(Integer.class) ||
                 clazz.equals(short.class) || clazz.equals(Short.class) ||
                 clazz.equals(byte.class) || clazz.equals(Byte.class) ||
                 clazz.equals(long.class) || clazz.equals(Long.class)) {
-            boolean bigEndian = true;
-            if (f != null && f.getDeclaredAnnotation(LittleEndian.class) != null) {
-                bigEndian = false;
-            }
-            o = readNumber(clazz, bigEndian);
+            o = readNumber(clazz, isBigEndian(f));
 
         } else if (clazz.equals(String.class)) {
             o = readNullTerminatedString((byte) 0);
