@@ -245,7 +245,11 @@ Container and skip counts resolved from a counter field (`ContainerSize.fieldNam
 form of an unsigned byte counter and reinterpret it with `& 0xFF` (so a byte counter holding
 the unsigned value 200, read as -56, yields 200); `getContainerReadSpec` applies
 `ContainerSize.corrector()` only after this reinterpretation of the raw value and raises
-`FieldReadException("Negative container size ...")` for a negative total.
+`FieldReadException("Negative container size ...")` for a negative total; the addition
+itself is overflow-safe (`Math.addExact`, issue 17), so a counter + corrector sum that
+does not fit in a `long` raises `FieldReadException("Container size overflow ...")`
+instead of wrapping around into a small, negative or `Long.MAX_VALUE` size — the same
+rule applies to the expected-size computation of the dumper.
 `getContainerReadSpec` first checks the declaration against the rules shared with the
 dumper and the validator (`ContainerSizeHelper.checkDeclaration`, issue 16) and rejects an
 invalid or contradictory one with a `FieldReadException` before any allocation or

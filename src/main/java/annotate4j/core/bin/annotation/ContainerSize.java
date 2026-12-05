@@ -17,7 +17,8 @@ import java.lang.annotation.Target;
  * range -1 to -255 is the sign-extended form of an unsigned byte counter and is first
  * reinterpreted as unsigned ({@code raw & 0xFF}, so -56 becomes 200); {@link #corrector()}
  * is added after this reinterpretation, and a negative total fails the load with a
- * {@code FieldReadException} (issue 05);</li>
+ * {@code FieldReadException} (issue 05), as does a counter + corrector sum that overflows
+ * a {@code long} (issue 17);</li>
  * <li>{@link #untilEof()} — the container is read until the end of the stream: an end of
  * stream exactly between two elements terminates the container normally, while an end of
  * stream in the middle of an element fails the load with a truncated-stream

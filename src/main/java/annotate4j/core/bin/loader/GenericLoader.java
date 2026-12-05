@@ -502,7 +502,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * {@code value() >= 0} — including zero — is a valid fixed size, {@code value() < -1}
      * is an error, the size sources are mutually exclusive and {@code corrector()} is only
      * allowed in the counter-based mode; a violation fails with a
-     * {@code FieldReadException} before any allocation or container loop.
+     * {@code FieldReadException} before any allocation or container loop. The counter +
+     * corrector addition is overflow-safe (issue 17): a sum that does not fit in a
+     * {@code long} fails with a {@code FieldReadException} instead of wrapping around into
+     * a small, negative or {@code Long.MAX_VALUE} size.
      */
     protected ContainerReadSpec getContainerReadSpec(Field f) throws
             FieldReadException {
@@ -561,12 +564,23 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 // narrowing (byte) l would be a no-op
                 raw &= 0xFF;
             }
-            long l = raw + corrector;
-            if (l < 0) {
-                throw new FieldReadException("Negative container size " + l
+            long size;
+            try {
+                // overflow-safe addition (issue 17): a plain raw + corrector wraps around,
+                // so a mathematically negative or too-large size could become a small
+                // valid one (Long.MIN_VALUE + Long.MIN_VALUE == 0) or a spurious
+                // Long.MAX_VALUE (Long.MIN_VALUE - 1)
+                size = Math.addExact(raw, corrector);
+            } catch (ArithmeticException e) {
+                throw new FieldReadException("Container size overflow for field " + f.getName()
+                        + " in class " + instance.getClass().getName() + ": counter " + raw
+                        + " + corrector " + corrector + " does not fit in a long", e);
+            }
+            if (size < 0) {
+                throw new FieldReadException("Negative container size " + size
                         + " for field " + f.getName() + " in class " + instance.getClass().getName());
             }
-            return new ContainerReadSpec(ContainerReadMode.SIZED, l);
+            return new ContainerReadSpec(ContainerReadMode.SIZED, size);
         }
         throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName());
     }

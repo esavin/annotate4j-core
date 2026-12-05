@@ -647,12 +647,22 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 // same unsigned-byte reinterpretation as in GenericLoader.getContainerReadSpec
                 raw &= 0xFF;
             }
-            long l = raw + cs.corrector();
-            if (l < 0) {
-                throw new FieldWriteException("Negative container size " + l
+            long size;
+            try {
+                // overflow-safe addition (issue 17), the same rule as in
+                // GenericLoader.getContainerReadSpec: a plain raw + corrector wraps around
+                // and could turn a mathematically negative size into a small valid one
+                size = Math.addExact(raw, cs.corrector());
+            } catch (ArithmeticException e) {
+                throw new FieldWriteException("Container size overflow for field " + f.getName()
+                        + " in class " + instance.getClass().getName() + ": counter " + raw
+                        + " + corrector " + cs.corrector() + " does not fit in a long", e);
+            }
+            if (size < 0) {
+                throw new FieldWriteException("Negative container size " + size
                         + " for field " + f.getName() + " in class " + instance.getClass().getName());
             }
-            return l;
+            return size;
         }
         throw new FieldWriteException("A type " + o.getClass().getName()
                 + " not a java.lang.Number. ContainerSize should be a Number for container " + f.getName());
