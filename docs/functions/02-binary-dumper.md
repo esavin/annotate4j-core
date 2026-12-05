@@ -83,7 +83,10 @@ structure read with the loader can be written back in the same layout.
   instead of a silently successful empty write.
 - `FieldPrefix` is emitted before a string, container-element or nested-object value and
   `FieldPostfix` after it
-  (`FieldPrefix.value()`, `FieldPostfix.value()`). Their `skipIfFieldNull()` flag is inert
+  (`FieldPrefix.value()`, `FieldPostfix.value()`), and the loader consumes and verifies the
+  same ISO-8859-1 literals (issue 30), so prefixed/postfixed fields round-trip; on numeric
+  scalar fields and primitive numeric arrays the annotations are inert on both sides. Their
+  `skipIfFieldNull()` flag is inert
   since the issue-12 null contract: a null field value is rejected before any prefix,
   postfix or value byte is written, so the flag no longer changes the output (kept for API
   compatibility).
@@ -225,14 +228,17 @@ count, a missing counter getter and a non-numeric counter value with a
 `FieldWriteException`, so the dumper and the loader can never disagree on the padding
 width.
 
-Round-trip symmetry and the remaining asymmetry: with the encoding, terminator, `Map`,
+Round-trip symmetry: with the encoding, terminator, `Map`,
 `long[]`, object-array and `SkipBytes` support above, `load(dump(x))` reproduces `x` for
 all supported field types (see `src/test/java/annotate4j/core/tests/roundtrip/`).
 `@LittleEndian` is honored symmetrically on both sides (issue 09): scalar fields, primitive
 and boxed numeric arrays, numeric lists and numeric map keys/values are written and read in
-the declared byte order, sized and until-EOF containers alike. One divergence remains
-by design: `FieldPrefix`/`FieldPostfix` bytes are written but ignored by the loader, so
-prefixed/postfixed fields do not round-trip.
+the declared byte order, sized and until-EOF containers alike. `FieldPrefix`/`FieldPostfix`
+are symmetric too (issue 30): the loader consumes and verifies the same ISO-8859-1 literals
+this dumper writes around every string value, nested object and container element, so
+prefixed/postfixed fields round-trip and a mismatching or truncated literal fails the load
+with a `FieldReadException`; on numeric scalar fields and primitive numeric arrays the
+annotations stay inert on both sides.
 
 Byte order: `isBigEndian(Field)` returns `false` when
 `f.getDeclaredAnnotation(LittleEndian.class) != null`. `writeNumber(Field f)` passes the flag to

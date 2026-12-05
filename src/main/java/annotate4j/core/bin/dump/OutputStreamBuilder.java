@@ -109,9 +109,11 @@ import java.util.Map;
  * scalar {@code short}/{@code int}/{@code long} fields, primitive and boxed numeric arrays,
  * numeric list elements and numeric map keys/values are byte-reversed element-wise, sized
  * and until-EOF containers alike; {@code byte} and non-numeric positions have no byte order
- * and the annotation is a no-op there. The one known remaining asymmetry (documented, not a
- * bug): {@code FieldPrefix} / {@code FieldPostfix} bytes are written here but ignored by the
- * loader, so prefixed fields do not round-trip.
+ * and the annotation is a no-op there. {@code FieldPrefix} / {@code FieldPostfix} are
+ * symmetric too (issue 30): the loader consumes and verifies the same ISO-8859-1 literals
+ * around every string value, nested object and container element this builder writes them
+ * for, so prefixed fields round-trip; on numeric scalar fields and primitive numeric
+ * arrays neither side processes the annotations.
  *
  * @author Eugene Savin
  */

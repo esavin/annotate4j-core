@@ -76,9 +76,11 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   another field's getter into nested structures. `InjectContainer` (`Inject[] value()`,
   `@Target({ElementType.FIELD})`, `@Retention(RetentionPolicy.RUNTIME)`) is the container that
   lets one field carry several `@Inject` annotations.
-- `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — literal bytes
-  around a dumped string, container element or nested object (dump-only metadata: the loader
-  never reads them).
+- `FieldPrefix` / `FieldPostfix` (`String value()`, `boolean skipIfFieldNull()`) — ISO-8859-1
+  literal bytes around a dumped string, container element or nested object; the loader
+  consumes and verifies the same literals (issue 30), so prefixed fields round-trip. On
+  numeric scalar fields and primitive numeric arrays the annotations are inert on both
+  sides.
 
 Annotations are resolved by `AnnotationHelper.getAnnotationOrNull(Field, Class)`, which
 only inspects the field itself, so field-level placement is
@@ -585,8 +587,12 @@ defaults.
   of every numeric element (primitive and boxed arrays, lists, map keys/values, sized and
   until-EOF alike) and the loader reads them reversed — previously the loader always read
   arrays big-endian and the dumper wrote boxed-array/list/map elements big-endian for lack
-  of the field context. One divergence remains by design:
-  `FieldPrefix`/`FieldPostfix` are dump-only.
+  of the field context. `FieldPrefix`/`FieldPostfix` are part of the symmetry too
+  (issue 30): the loader consumes and verifies the same ISO-8859-1 literals the dumper
+  writes around every string value, nested object and container element, so
+  prefixed/postfixed fields round-trip; a mismatching or truncated literal fails the load
+  with a `FieldReadException`. On numeric scalar fields and primitive numeric arrays the
+  annotations stay inert on both sides.
 
 ## Source Files
 

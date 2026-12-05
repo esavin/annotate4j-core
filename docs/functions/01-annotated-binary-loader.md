@@ -17,6 +17,14 @@ injects the values through the JavaBean setters.
   uniform (issue 09): it covers scalar fields, primitive and boxed numeric arrays, numeric
   `List` elements and numeric `Map` keys/values, sized and until-EOF containers alike;
   `byte` and non-numeric positions have no byte order, so the annotation is a no-op there.
+- `FieldPrefix`/`FieldPostfix` literals are consumed and verified (issue 30): wherever the
+  dumper writes the ISO-8859-1 literal bytes — around a `String` value, a nested object and
+  every container element (list element, map key and value, `String[]` and object-array
+  element) — the loader reads exactly the same bytes back, so prefixed fields round-trip. A
+  mismatching literal (corrupted or foreign stream) and a literal truncated by the end of
+  the stream fail the load with a `FieldReadException`; the truncated case carries the
+  stream-EOF marker, so until-EOF containers classify it correctly. On numeric scalar
+  fields and primitive numeric arrays the annotations are inert on both sides.
 - Arrays of `byte`/`short`/`int`/`long` (each element read in the byte order declared by the
   field's `LittleEndian` annotation, big-endian by default), `String[]` arrays
   (each element read as a null-terminated string, mirroring the dumper) and arrays of
@@ -288,8 +296,19 @@ strings) and mirrors `SkipBytes` with zero bytes, `Map` and `long[]`, so `load(d
 reproduces `x` for all supported field types. `@LittleEndian` is honored symmetrically on
 both sides (issue 09): the dumper reverses the bytes of every numeric element and this
 loader reads them reversed, for primitive and boxed arrays, lists and maps, sized and
-until-EOF alike. Note that `FieldPrefix`/`FieldPostfix` are
-dump-only metadata: this loader never reads them, so prefixed fields do not round-trip.
+until-EOF alike. `FieldPrefix`/`FieldPostfix` are honored symmetrically too (issue 30):
+wherever the dumper writes the ISO-8859-1 literal bytes — around a `String` value (prefix,
+string bytes, terminator, postfix), around a nested object and around every container
+element (list element, map key and value, `String[]` and object-array element) — the
+loader consumes and verifies the same literals (`verifyPrefix(Field)` /
+`verifyPostfix(Field)` / `verifyLiteral(String, String, Field)` in `GenericLoader`), so
+prefixed fields round-trip. A literal mismatch (corrupted or foreign stream) fails with a
+`FieldReadException` naming the annotation, the field and the first differing byte; a
+literal truncated by the end of the stream fails with a stream-EOF-marked
+`FieldReadException`, so an until-EOF container still tells its normal termination (end of
+stream before the first literal byte of the next element) from a truncated element. On
+numeric scalar fields and primitive numeric arrays the annotations are inert on both
+sides: the dumper writes no literals there and the loader expects none.
 Characters above U+00FF have no ISO-8859-1 representation — the format is byte-oriented,
 one byte per char — and the dumper rejects such values with a `FieldWriteException`
 (issue 13), as well as terminated strings whose encoded bytes contain the active

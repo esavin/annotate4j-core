@@ -1,6 +1,8 @@
 package annotate4j.core.bin.loader;
 
 import annotate4j.core.Loader;
+import annotate4j.core.annotation.FieldPostfix;
+import annotate4j.core.annotation.FieldPrefix;
 import annotate4j.core.bin.annotation.ContainerSize;
 import annotate4j.core.bin.annotation.LittleEndian;
 import annotate4j.core.bin.annotation.SkipBytes;
@@ -104,7 +106,12 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 
     boolean readClassInstance(Field f) throws FieldReadException {
+        // issue 30: the dumper wraps a nested object into the @FieldPrefix/@FieldPostfix
+        // literals (OutputStreamBuilder.writeClassInstance) — consume and verify them so
+        // the value bytes are read at the right position and the stream stays synchronized
+        verifyPrefix(f);
         Object o = readClassInstance(f.getType());
+        verifyPostfix(f);
         Method m;
         try {
             m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
@@ -150,6 +157,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
         // named containerSize, not cs: a local 'cs' would shadow the ClassSwitcher cs field
         ContainerSize containerSize = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
 
+        // issue 30: the dumper wraps the string into the @FieldPrefix/@FieldPostfix
+        // literals (prefix, string bytes, terminator, postfix) — consume and verify them
+        verifyPrefix(f);
         String result;
         if (t != null) {
             result = readNullTerminatedString(t.value());
@@ -164,6 +174,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         } else {
             result = readNullTerminatedString((byte) 0); // default: null-terminated string
         }
+        verifyPostfix(f);
 
         try {
             // the key includes the runtime class (issue 11): sibling subclasses may declare
@@ -1029,7 +1040,22 @@ public abstract class GenericLoader implements Loader, Cloneable {
         return f == null || f.getDeclaredAnnotation(LittleEndian.class) == null;
     }
 
+    /**
+     * Reads one container element (a list element, a map key or value, an array element).
+     * Issue 30: the dumper wraps every such element into the ISO-8859-1 literals of
+     * {@code @FieldPrefix}/{@code @FieldPostfix} of the container field
+     * ({@code OutputStreamBuilder.writeContainerElement} / {@code writeStringArray}), so
+     * the literals are consumed and verified here, around the element value. The one
+     * exception is a PRIMITIVE element type: only an until-EOF primitive numeric array
+     * ({@code byte[]}/{@code short[]}/{@code int[]}/{@code long[]}) reaches this method
+     * with one, and the dumper writes primitive array elements raw, with no literals —
+     * there {@code @FieldPrefix}/{@code @FieldPostfix} stay inert on both sides.
+     */
     protected Object readContainerEntry(Class clazz, Field f) throws FieldReadException {
+        boolean wrapped = !clazz.isPrimitive();
+        if (wrapped) {
+            verifyPrefix(f);
+        }
         Object o;
         if (clazz.equals(int.class) || clazz.equals(Integer.class) ||
                 clazz.equals(short.class) || clazz.equals(Short.class) ||
@@ -1050,7 +1076,76 @@ public abstract class GenericLoader implements Loader, Cloneable {
         } else {
             o = readClassInstance(clazz);
         }
+        if (wrapped) {
+            verifyPostfix(f);
+        }
         return o;
+    }
+
+    /**
+     * Consumes and verifies the {@link FieldPrefix} literal of {@code f}, if the field
+     * carries the annotation (issue 30): the dumper writes the literal bytes before the
+     * value, so the loader must read exactly the same bytes back — otherwise the prefix
+     * would be read as value bytes and desynchronize every field after it. A literal that
+     * does not match (corrupted or foreign stream) and a literal truncated by the end of
+     * the stream fail with a {@code FieldReadException}; the truncated case carries the
+     * stream-EOF marker (issue 03), so an until-EOF container classifies an end of stream
+     * before the very first literal byte as its normal termination and one inside the
+     * literal as a truncated element.
+     */
+    protected void verifyPrefix(Field f) throws FieldReadException {
+        FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(f, FieldPrefix.class);
+        if (prefix != null) {
+            verifyLiteral("FieldPrefix", prefix.value(), f);
+        }
+    }
+
+    /**
+     * Consumes and verifies the {@link FieldPostfix} literal of {@code f}, if the field
+     * carries the annotation (issue 30); the counterpart of {@link #verifyPrefix(Field)}
+     * after the value bytes.
+     */
+    protected void verifyPostfix(Field f) throws FieldReadException {
+        FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(f, FieldPostfix.class);
+        if (postfix != null) {
+            verifyLiteral("FieldPostfix", postfix.value(), f);
+        }
+    }
+
+    /**
+     * Reads exactly the ISO-8859-1 bytes of {@code literal} from the stream and compares
+     * them byte for byte (issue 30). A mismatch raises a {@code FieldReadException} naming
+     * the annotation, the field and the first differing byte — corrupted data is not an
+     * end of stream, so no stream-EOF marker is set. An end of stream inside the literal
+     * raises a stream-EOF-marked {@code FieldReadException} via
+     * {@link #readFailure(String, IOException)}. The consumed bytes are counted into
+     * {@code readByteCount} (issue 01) so literal bytes count as element progress in the
+     * until-EOF container loops.
+     */
+    private void verifyLiteral(String kind, String literal, Field f) throws FieldReadException {
+        byte[] expected = literal.getBytes(StandardCharsets.ISO_8859_1);
+        if (expected.length == 0) {
+            // an empty literal writes no bytes on dump and consumes none on load
+            return;
+        }
+        byte[] actual = new byte[expected.length];
+        try {
+            in.readFully(actual);
+        } catch (IOException e) {
+            throw readFailure("Can not read the @" + kind + " literal \"" + literal + "\" of field "
+                    + f.getName() + " in class " + instance.getClass().getName(), e);
+        }
+        readByteCount[0] += expected.length;
+        for (int i = 0; i < expected.length; i++) {
+            if (actual[i] != expected[i]) {
+                throw new FieldReadException("@" + kind + " literal mismatch for field " + f.getName()
+                        + " in class " + instance.getClass().getName() + ": expected the ISO-8859-1 bytes of \""
+                        + literal + "\", but byte " + i + " of the stream is 0x"
+                        + Integer.toHexString(actual[i] & 0xFF).toUpperCase() + " instead of 0x"
+                        + Integer.toHexString(expected[i] & 0xFF).toUpperCase()
+                        + ": the stream was not produced by the matching dumper or is corrupted");
+            }
+        }
     }
 
     private Long readLong() throws IOException {

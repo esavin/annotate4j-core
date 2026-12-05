@@ -155,10 +155,11 @@ public class PrefixPostfixRoundTripTest {
 
     @Test
     public void testPostfixMismatchRejected() throws Exception {
-        byte[] bytes = dump(new PrefixedStringStruct());
+        // PrefixedTerminatedStruct dumps as '[', 'a', 'b', ';', ']' - the postfix is last
+        byte[] bytes = dump(new PrefixedTerminatedStruct());
         bytes[bytes.length - 1] = 'X'; // corrupt the postfix literal after the terminator
         try {
-            load(bytes, new PrefixedStringStruct());
+            load(bytes, new PrefixedTerminatedStruct());
             Assert.fail("a stream whose postfix literal does not match @FieldPostfix must be"
                     + " rejected with a FieldReadException");
         } catch (FieldReadException e) {
@@ -185,11 +186,12 @@ public class PrefixPostfixRoundTripTest {
 
     @Test
     public void testTruncatedPostfixRejected() throws Exception {
-        byte[] bytes = dump(new PrefixedStringStruct());
-        // cut the stream inside the postfix literal (keep the prefix, value and terminator)
+        // PrefixedTerminatedStruct dumps as '[', 'a', 'b', ';', ']' - keep everything but
+        // the postfix byte, so the stream ends inside the postfix literal
+        byte[] bytes = dump(new PrefixedTerminatedStruct());
         byte[] truncated = Arrays.copyOf(bytes, bytes.length - 1);
         try {
-            load(truncated, new PrefixedStringStruct());
+            load(truncated, new PrefixedTerminatedStruct());
             Assert.fail("a postfix literal truncated by the end of the stream must be rejected"
                     + " with a FieldReadException");
         } catch (FieldReadException e) {
