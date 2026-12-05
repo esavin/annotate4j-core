@@ -60,6 +60,15 @@ is reported as a `ValidationException` subtype from
   `UnsupportedTypeException` contract (the check runs after the structure recursion), and a
   constructor that itself throws is not detectable statically — it stays a load-time
   `FieldReadException` with the `InvocationTargetException` cause.
+- A class that declares ordered fields must be public, for load and dump validation alike:
+  the loader and the dumper invoke its getters and setters through reflection from the
+  library package, which the JVM rejects with an `IllegalAccessException` for a non-public
+  class, however public its accessors are. Such a class — the validated root class itself,
+  a nested type, or a package-private superclass that declares ordered fields — fails with
+  `InaccessibleStructureClassException` naming the class. It extends
+  `ValidationIllegalAccessException`, which load validation always reported for a non-public
+  nested class, so existing catch blocks keep working. A non-public superclass without
+  ordered fields is fine: none of its members is ever accessed.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`). The hierarchy is traversed by
   the shared `TypeGraphWalker` (issue 19), so the check covers nested structures reached
@@ -125,6 +134,8 @@ is reported as a `ValidationException` subtype from
   cover inheritor classes that cannot be instantiated or are not instances of the switched
   class, plus — for load validation (issue 21) — nested types the loader can not
   instantiate (no no-arg constructor, an abstract class, a non-public constructor or class).
+  `InaccessibleStructureClassException` (a `ValidationIllegalAccessException`) reports a
+  non-public class whose accessors the loader or the dumper would have to invoke.
 - Results for successfully validated classes are memoised in per-call sets
   (`processedClasses`, `supportedClasses` in `SupportedTypeValidator`'s `ValidationRun`),
   so a large hierarchy is walked once per `validate()` call; a failed validation is not
@@ -197,6 +208,12 @@ nested type the loader would create (`checkNoArgConstructor`): a public no-arg c
 on a public concrete class, reported as `ValidationInstantiationException` /
 `ValidationIllegalAccessException` naming the class. `Validator.validateForDump` skips the
 check, because dumping never instantiates nested types.
+
+The public-class requirement is not tied to instantiation and holds for both flavours:
+`SupportedTypeValidator.doValidate` checks `Modifier.isPublic` for every class that
+declares ordered fields once everything else about it validated fine — the validated root
+class and every nested type under `validateForLoad` and `validateForDump` alike — because
+both the loader and the dumper invoke the accessors of such a class.
 
 The TestNG test `ValidatorTest` reads every class in the `data` packages of
 `src/test/java/annotate4j/core/tests/validation/` and asserts that the `@CauseException`

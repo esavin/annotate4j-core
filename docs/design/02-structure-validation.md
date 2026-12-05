@@ -215,6 +215,19 @@ throws can not be detected statically and stays a load-time `FieldReadException`
 `InvocationTargetException` cause. Dump validation (`Validator.validateForDump`) clears the
 flag: the dumper writes from an existing instance and never instantiates nested types.
 
+Class accessibility is checked for load and dump validation alike, because both the loader
+and the dumper invoke the getters and setters of every class that declares ordered fields
+through reflection from the library package — which the JVM rejects for a non-public class,
+however public its accessors are. `doValidate` therefore tests
+`Modifier.isPublic(clazz.getModifiers())` at the end of a successful validation of a node
+(the validated root class, a nested type, a superclass or a `HasSubclass` subclass) and
+raises `InaccessibleStructureClassException`, a subclass of
+`ValidationIllegalAccessException` (the type load validation always reported for a
+non-public nested class, so existing catch blocks keep matching). Running last, the check
+never masks a structural problem, and it closes the two cases the issue-21 constructor
+check leaves open: the root class, which nobody instantiates, and nested types under dump
+validation.
+
 ### DuplicateFieldOrderIndexValidator
 **File:** src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java
 **Purpose:** a byte stream can contain each position only once, so two ordered fields of the
@@ -324,8 +337,9 @@ This method is documented in the class Javadoc as the extension point for custom
 `InvalidContainerSizeException`, `InvalidContainerSizeCorrectorException`,
 `MissingContainerSizeFieldException`, `WrongContainerSizeTypeException`,
 `CounterFieldNotInitializedException`, `MandatoryRecursionException`,
-`ValidationInstantiationException` and
-`ValidationIllegalAccessException`.
+`ValidationInstantiationException`,
+`ValidationIllegalAccessException` and its subclass `InaccessibleStructureClassException`
+(a non-public structure class whose accessors the loader or the dumper would have to invoke).
 
 ## Design Decisions
 
@@ -358,6 +372,12 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Reflection-only, instantiate-to-inspect** — `HasSubclass` implementations are instantiated
   to enumerate alternates, which is why validation requires accessible no-argument constructors
   (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).
+- **Access is validated for load and dump alike** — a structure class that declares
+  ordered fields must be public, whichever validation flavour is used: both the loader and
+  the dumper invoke its accessors through reflection from the library package. The check
+  runs last in `doValidate`, after everything else about the class validated fine, so it
+  never masks a structural problem; a non-public superclass without ordered fields is
+  harmless, because none of its members is ever accessed.
 - **Load/dump validation split (issue 21)** — before issue 21 only `HasSubclass`
   implementations and their alternates were checked for an accessible no-arg constructor, so
   an ordinary nested class with an arg-only or private constructor passed validation and
@@ -385,6 +405,7 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/main/java/annotate4j/core/validation/exceptions/ValidationInstantiationException.java - instantiation failure
 - src/main/java/annotate4j/core/validation/exceptions/ValidationIllegalAccessException.java - access failure
+- src/main/java/annotate4j/core/validation/exceptions/InaccessibleStructureClassException.java - non-public structure class whose accessors the loader or the dumper would have to invoke
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - field enumeration used by the validators
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test

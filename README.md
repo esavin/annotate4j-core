@@ -142,6 +142,11 @@ up front:
 - `@FieldPrefix`/`@FieldPostfix` literals are written by the dumper and consumed and
   verified by the loader, so prefixed fields round-trip; a mismatching literal in the
   stream fails the load.
+- A structure class must be public, and so must be every class it inherits ordered fields
+  from: the loader and the dumper call its getters and setters through reflection from
+  another package, which the JVM refuses for a non-public class. A field without
+  `@FieldOrder` is free to be anything (a logger, a cache) — the validator never looks at
+  it.
 - `boolean`/`char`/`float`/`double` fields and arrays, nested arrays (`int[][]`) and
   concrete container subtypes (`ArrayList`, `HashMap`) have no stream representation and
   are rejected by the validator — declare exactly `List`/`Map` and the supported scalars.

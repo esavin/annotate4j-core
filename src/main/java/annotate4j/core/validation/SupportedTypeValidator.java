@@ -355,11 +355,23 @@ public class SupportedTypeValidator implements Validator {
                 }
             }
 
+            // the class is a valid structure; now verify that the loader and the dumper
+            // can actually access it. They invoke the getters and setters of every class
+            // that declares ordered fields through reflection from the library package,
+            // which the JVM rejects for a non-public class (IllegalAccessException). The
+            // check runs last, after everything else about the class validated fine, so
+            // it never masks a real structural problem - and it covers the validated root
+            // class (which nobody instantiates) and every nested type under dump
+            // validation, the two cases the issue-21 constructor check leaves open.
+            if (!Modifier.isPublic(clazz.getModifiers())) {
+                throw new InaccessibleStructureClassException(clazz);
+            }
+
             // Success memoization (issue 24): the class is added to the supported set
-            // only after the whole validation — fields, superclass chain and the
-            // HasSubclass switch checks above — completed successfully. Adding it
-            // earlier let a retry (or a class nesting this one) skip the failed
-            // switch checks and pass.
+            // only after the whole validation — fields, superclass chain, the
+            // HasSubclass switch checks and the accessibility check above — completed
+            // successfully. Adding it earlier let a retry (or a class nesting this one)
+            // skip the failed switch checks and pass.
             supportedClasses.add(clazz);
         }
     }
