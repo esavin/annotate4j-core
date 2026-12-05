@@ -92,15 +92,19 @@ public class RoundTripTest {
 
     @Test
     public void testNullListElementsAreSkipped() throws Exception {
-        StringListStruct toDump = new StringListStruct();
+        UntilEofStringListStruct toDump = new UntilEofStringListStruct();
         toDump.getList().add("a");
         toDump.getList().add(null);
         toDump.getList().add("b");
         // documented behavior (issue 10): null list elements can not be represented in the
-        // stream and are skipped silently, so only "a" and "b" are written and read back
+        // stream and are skipped silently, so only "a" and "b" are written and read back.
+        // The container is until-EOF because since issue 06 a SIZED container whose raw size
+        // - counting null elements - differs from @ContainerSize is rejected by the dumper
+        // (nulls must not implicitly reduce the actual count); the null write policy itself
+        // is the issue-12 contract.
         Assert.assertEquals(dump(toDump), new byte[]{'a', 0, 'b', 0},
                 "null list elements must be skipped silently on dump");
-        StringListStruct loaded = (StringListStruct) load(dump(toDump), new StringListStruct());
+        UntilEofStringListStruct loaded = (UntilEofStringListStruct) load(dump(toDump), new UntilEofStringListStruct());
         Assert.assertEquals(loaded.getList(), Arrays.asList("a", "b"),
                 "the loader reads back only the non-null elements");
     }
@@ -261,6 +265,20 @@ public class RoundTripTest {
     public static class StringListStruct {
         @FieldOrder(index = 1)
         @ContainerSize(2)
+        private List<String> list = new ArrayList<>();
+
+        public List<String> getList() {
+            return list;
+        }
+
+        public void setList(List<String> list) {
+            this.list = list;
+        }
+    }
+
+    public static class UntilEofStringListStruct {
+        @FieldOrder(index = 1)
+        @ContainerSize(untilEof = true)
         private List<String> list = new ArrayList<>();
 
         public List<String> getList() {

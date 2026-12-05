@@ -39,6 +39,16 @@ import java.util.Map;
  * are always written with the {@code 0} terminator because the loader reads them as
  * null-terminated.
  *
+ * <p>Sized containers (issue 06): before the first byte of a {@code @ContainerSize}-sized
+ * {@code List}/{@code Map}/array field is written — including its {@code SkipBytes} padding —
+ * the actual element count ({@code size()}/array length, counting null elements) is compared
+ * with the size the loader will read, computed with the same algorithm as
+ * {@code GenericLoader.getContainerReadSpec} (fixed value, or counter field with the
+ * unsigned-byte reinterpretation and the corrector). A mismatch fails the dump with a
+ * {@link FieldWriteException} naming the field, the expected and the actual count, instead of
+ * silently desynchronizing the stream. Until-EOF containers have no declared size and are
+ * written as-is.
+ *
  * <p>Null handling: null list elements are skipped silently (they can not be represented
  * in the stream); a map entry with a null key or value is skipped entirely, so the
  * remaining key/value pairs stay in sync. A null field value writes no value bytes; its
@@ -135,6 +145,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeField(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        checkContainerSize(f);
         writeSkipBytes(f);
         boolean b;
 
@@ -344,6 +355,118 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (postfix != null && !(fieldIsNull && postfix.skipIfFieldNull())) {
             out.write(postfix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
+    }
+
+    /**
+     * Issue 06: verifies the actual element count of a sized container field
+     * ({@code List}/{@code Map}/array with {@code @ContainerSize}) against the number of
+     * elements the loader will read, BEFORE the first byte of the field — including its
+     * {@code SkipBytes} padding — is written. Without the check an oversized container
+     * silently swallowed the fields after it on load, and an undersized one made the loader
+     * consume the bytes of the next field. A mismatch fails the dump with a
+     * {@link FieldWriteException} naming the field, the expected and the actual count.
+     * Until-EOF containers have no declared size and are written as-is; a null container
+     * writes no value bytes (the issue-12 null contract), so there is nothing to compare.
+     * Null elements count toward the actual size — they must not implicitly reduce it.
+     */
+    private void checkContainerSize(Field f) throws NoSuchMethodException,
+            IllegalAccessException, InvocationTargetException, FieldWriteException {
+        Class fieldType = f.getType();
+        if (!fieldType.equals(List.class) && !fieldType.equals(Map.class) && !fieldType.isArray()) {
+            return;
+        }
+        ContainerSize cs = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
+        if (cs == null) {
+            // no declared size to check against; a container without @ContainerSize is a
+            // configuration error rejected by the validator (MissingContainerSizeException)
+            return;
+        }
+        if (cs.untilEof()) {
+            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
+                // the same fail-fast combination check as GenericLoader.getContainerReadSpec
+                throw new FieldWriteException("@ContainerSize(untilEof = true) on field " + f.getName()
+                        + " in class " + instance.getClass().getName()
+                        + " can not be combined with value() or fieldName()");
+            }
+            // until-EOF containers have no declared size: the whole container is written
+            return;
+        }
+        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Object container = m.invoke(instance);
+        if (container == null) {
+            // a null container writes no value bytes (the issue-12 null contract)
+            return;
+        }
+        long expected = getExpectedContainerSize(f, cs);
+        long actual = actualContainerSize(container);
+        if (actual != expected) {
+            throw new FieldWriteException("Container size mismatch for field " + f.getName()
+                    + " of class " + instance.getClass().getName() + ": expected " + expected
+                    + " element(s) declared by @ContainerSize, actual " + actual
+                    + "; the container is rejected before its first byte is written"
+                    + " so the stream can not be desynchronized");
+        }
+    }
+
+    /**
+     * The number of elements the loader will read for a sized container field, computed with
+     * the same algorithm as {@code GenericLoader.getContainerReadSpec}: the fixed
+     * {@code value()}, or the counter field named by {@code fieldName()} with the
+     * unsigned-byte reinterpretation of a negative raw value in the byte range
+     * ({@code raw & 0xFF}) applied before {@code corrector()}.
+     */
+    private long getExpectedContainerSize(Field f, ContainerSize cs) throws FieldWriteException {
+        if (cs.value() != -1) {
+            return cs.value();
+        }
+
+        String counterFieldName = cs.fieldName();
+        Method getter;
+        try {
+            getter = ReflectionHelper.getGetter(instance.getClass(), counterFieldName);
+        } catch (NoSuchMethodException e) {
+            throw new FieldWriteException("The getter method absent for container " + f.getName()
+                    + ", ContainerSize.fieldName " + counterFieldName, e);
+        }
+
+        Object o;
+        try {
+            o = getter.invoke(instance);
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw new FieldWriteException("Can not invoke getter " + getter.getName() + ", for class "
+                    + instance.getClass().getName(), e);
+        }
+        if (o instanceof Number) {
+            Number n = (Number) o;
+            long raw = n.longValue();
+            if (raw < 0 && raw > -256) {
+                // same unsigned-byte reinterpretation as in GenericLoader.getContainerReadSpec
+                raw &= 0xFF;
+            }
+            long l = raw + cs.corrector();
+            if (l < 0) {
+                throw new FieldWriteException("Negative container size " + l
+                        + " for field " + f.getName() + " in class " + instance.getClass().getName());
+            }
+            return l;
+        }
+        throw new FieldWriteException("A type " + o.getClass().getName()
+                + " not a java.lang.Number. ContainerSize should be a Number for container " + f.getName());
+    }
+
+    /**
+     * The raw element count of a container value: {@code size()} of a {@code List}/{@code Map}
+     * or the array length. Null elements are counted (issue 06): they must not implicitly
+     * reduce the actual size.
+     */
+    private static long actualContainerSize(Object container) {
+        if (container instanceof List) {
+            return ((List) container).size();
+        }
+        if (container instanceof Map) {
+            return ((Map) container).size();
+        }
+        return Array.getLength(container);
     }
 
     private boolean writeContainer(Field f) throws NoSuchMethodException,

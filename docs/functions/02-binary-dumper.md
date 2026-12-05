@@ -38,6 +38,12 @@ structure read with the loader can be written back in the same layout.
 - `Map` fields are written by iterating `entrySet()` and writing each key and each value
   through the same mechanism as list elements; an entry with a null key or value is skipped
   entirely so the remaining pairs stay in sync.
+- Sized containers (fixed `@ContainerSize(value)` or counter-based
+  `@ContainerSize(fieldName, corrector)`) are verified before writing (issue 06): the actual
+  element count (`size()`/array length, counting null elements) must equal the size the
+  loader will read, otherwise the dump fails with a `FieldWriteException` naming the field,
+  the expected and the actual count — before the first byte of the field is written.
+  Until-EOF containers have no declared size and are written as-is.
 - A field annotated with `SkipBytes` is preceded by the configured number of zero bytes (the
   literal `SkipBytes.value()`, or the counter field named by `SkipBytes.fieldName()`),
   mirroring the loader's skip.
@@ -77,9 +83,25 @@ OutputStreamBuilder builder = new OutputStreamBuilder(outputStream);
 builder.dump(obj);
 ```
 
-`writeField(Field f)` first emits the `SkipBytes` zero padding (`writeSkipBytes(Field f)`),
-then tries, in order: `writeNumber(f)`, `writeContainer(f)`, `writeString(f)`,
-`writeClassInstance(f)`; if all fail it throws `FieldWriteException`.
+`writeField(Field f)` first verifies the declared size of a sized container field
+(`checkContainerSize(Field f)`, issue 06), then emits the `SkipBytes` zero padding
+(`writeSkipBytes(Field f)`), then tries, in order: `writeNumber(f)`, `writeContainer(f)`,
+`writeString(f)`, `writeClassInstance(f)`; if all fail it throws `FieldWriteException`.
+
+Container size check (issue 06): for a `List`/`Map`/array field with a sized
+`@ContainerSize`, `checkContainerSize` computes the expected element count with the same
+algorithm as `GenericLoader.getContainerReadSpec` — the fixed `value()`, or the counter
+field named by `fieldName()` with the unsigned-byte reinterpretation of a negative raw
+value in the byte range (`raw & 0xFF`) applied before `corrector()` — and compares it with
+the actual count (`size()` of the `List`/`Map` or the array length; null elements are
+counted, they do not implicitly reduce the actual size). A mismatch throws
+`FieldWriteException` naming the field, the expected and the actual count, before the first
+byte of the field — including its `SkipBytes` padding — is written, so an oversized or
+undersized container can no longer desynchronize the stream on load. Until-EOF containers
+have no declared size and are written as-is; a null container writes no value bytes and is
+not checked (the issue-12 null contract). A container field without `@ContainerSize` is not
+checked either — it is a configuration error rejected by the validator
+(`MissingContainerSizeException`).
 
 String encoding (issue 10): every string — field values, prefix/postfix literals and
 list/array/map elements — is written as ISO-8859-1 bytes (`String.getBytes`), which is
@@ -150,5 +172,5 @@ fields, `String[]` elements and nested objects; `List` elements are unaffected b
 list elements are skipped before any prefix is written.
 
 ---
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core, annotate4j.core.bin.dump*

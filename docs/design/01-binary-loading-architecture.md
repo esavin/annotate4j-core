@@ -451,7 +451,11 @@ defaults.
   `readClassInstance`), and mirrors `SkipBytes` by
   writing the configured number of zero bytes before the field. Null list elements and map
   entries with a null key or value can not be represented in the stream and are skipped
-  silently (documented on `OutputStreamBuilder`). Array shapes with no stream
+  silently (documented on `OutputStreamBuilder`). Since issue 06 the dumper additionally
+  verifies a sized `List`/`Map`/array field before writing it: the actual element count
+  (counting null elements) must equal the size `getContainerReadSpec` resolves for the
+  loader, otherwise the dump fails with a `FieldWriteException` before the field's first
+  byte, so an oversized or undersized container can not desynchronize the load. Array shapes with no stream
   representation — `boolean`/`char`/`float`/`double` arrays and arrays as container
   elements (nested arrays, which `readClassInstance` can not instantiate) — are rejected
   by the dumper with a `FieldWriteException` instead of being silently written as zero
