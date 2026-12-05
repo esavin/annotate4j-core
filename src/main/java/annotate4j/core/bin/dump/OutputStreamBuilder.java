@@ -29,6 +29,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 
 /**
@@ -127,8 +128,19 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      */
     private String fieldPathPrefix = "";
 
+    /**
+     * Creates a builder that writes to {@code out}.
+     *
+     * <p>The builder does not close the stream: the caller owns {@code out} and is
+     * responsible for closing it (e.g. with try-with-resources).
+     *
+     * @param out the stream to write to; owned and closed by the caller
+     * @throws NullPointerException if {@code out} is {@code null} - the same contract as
+     *         {@code InputStreamLoader}; previously a null stream was only detected by a
+     *         bare {@code NullPointerException} on the first write, after the dump had begun
+     */
     public OutputStreamBuilder(OutputStream out) {
-        this.out = new DataOutputStream(out);
+        this.out = new DataOutputStream(Objects.requireNonNull(out, "output stream must not be null"));
     }
 
     protected OutputStreamBuilder(DataOutput out){

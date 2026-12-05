@@ -122,6 +122,9 @@ OutputStreamBuilder builder = new OutputStreamBuilder(outputStream);
 builder.dump(obj);
 ```
 
+The builder never closes the stream — the caller owns it — and rejects a `null` stream with
+a `NullPointerException` in the constructor, with the same contract as `InputStreamLoader`.
+
 `writeField(Field f)` first verifies the declared size of a sized container field
 (`checkContainerSize(Field f)`, issue 06), then emits the `SkipBytes` zero padding
 (`writeSkipBytes(Field f)`), then tries, in order: `writeNumber(f)`, `writeContainer(f)`,

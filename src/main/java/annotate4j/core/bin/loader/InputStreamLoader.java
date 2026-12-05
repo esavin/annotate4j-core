@@ -267,9 +267,23 @@ public class InputStreamLoader extends GenericLoader {
      * must not stay silent.
      */
     public static void injectVariable(Object injectable, Map<String, Object> injectedVariable) throws ResolveException {
+        Objects.requireNonNull(injectable, "injectable must not be null");
+        if (injectedVariable == null || injectedVariable.isEmpty()) {
+            // nothing to inject
+            return;
+        }
         Set<String> keys = injectedVariable.keySet();
         for (String key : keys) {
             Object obj = injectedVariable.get(key);
+            if (obj == null) {
+                // a null has no type to resolve a setter by: nothing can be injected for it.
+                // The loader itself never puts a null into the map (the @Inject handling of
+                // load() fails first), so this only guards the public method against
+                // an unwrapped NullPointerException
+                log.warning("Can not inject variable '" + key + "' into "
+                        + injectable.getClass().getName() + ": the value is null");
+                continue;
+            }
             Method m = findInjectionSetter(injectable.getClass(), key, obj.getClass());
             if (m == null) {
                 // the target class does not contain a setter for the variable that should be

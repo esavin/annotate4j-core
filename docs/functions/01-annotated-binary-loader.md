@@ -128,7 +128,7 @@ injects the values through the JavaBean setters.
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation), and a key with no matching setter on the
   target class is skipped with a `WARNING` naming the field instead of failing the load
-  (issue 13). When several assignable setters remain and none is the most specific (their
+  (issue 13); a `null` value in the map can not be injected and is skipped the same way. When several assignable setters remain and none is the most specific (their
   parameter types are incomparable, e.g. `Serializable` vs `Comparable` for a `String`
   value), the injection fails with a `ResolveException` naming the field and listing the
   candidate signatures instead of invoking an arbitrary overload — the reflection order of
