@@ -173,10 +173,14 @@ per-instance `GenericLoader.methodsByField` map and
 cache miss. The cache is an instance field (issue 08): the resolved setter depends on the runtime
 class of the instance, so a JVM-wide static cache could hand a subclass a setter resolved for a
 sibling subclass; per-instance caches also keep concurrent loads independent and let the cached
-`Field` keys be garbage-collected together with the loader. Self-clones created for nested
-structures share the cache maps of their creator (issue 11), so all loaders of one load tree
+keys be garbage-collected together with the loader. Self-clones created for nested
+structures share the cache maps of their creator, so all loaders of one load tree
 reuse the same resolved setters and a container of nested structures pays the lookup once per
-field. A missing setter is tolerated at that point — the `NoSuchMethodException` is caught in
+field. Because the map is shared across the whole clone tree, the cache key is the
+`GenericLoader.SetterKey` record — the runtime class of the instance plus the `Field` (issue 11):
+sibling subclasses may each declare their own setter for a field inherited from a common parent,
+and a setter resolved for one sibling must never be handed to the other sibling reading the same
+`Field`. A missing setter is tolerated at that point — the `NoSuchMethodException` is caught in
 `readField` and logged at `FINE` (issue 12) — because a container field whose getter returns an
 already initialized `List`/`Map` never needs one; a field whose type is not settable fails later
 with `FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`

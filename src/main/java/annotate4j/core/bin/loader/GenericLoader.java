@@ -71,7 +71,16 @@ public abstract class GenericLoader implements Loader, Cloneable {
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
-    protected final Map<Field, Method> methodsByField = new HashMap<>();
+    /**
+     * Key of the setter cache (issue 11): the resolved setter depends not only on the
+     * {@code Field} but also on the runtime class of the instance being populated — sibling
+     * subclasses may each declare their own setter for a field inherited from a common
+     * parent, and a setter Method resolved for one sibling is not invocable on an instance
+     * of the other. Because the cache map is shared by every clone of one load tree, the
+     * runtime class must be part of the key.
+     */
+    record SetterKey(Class<?> targetType, Field field) {}
+    protected final Map<SetterKey, Method> methodsByField = new HashMap<>();
     protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 
     boolean readClassInstance(Field f) throws FieldReadException {
@@ -136,10 +145,13 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
 
         try {
-            Method m = methodsByField.get(f);
+            // the key includes the runtime class (issue 11): sibling subclasses may declare
+            // their own setters for a field inherited from a common parent
+            SetterKey setterKey = new SetterKey(instance.getClass(), f);
+            Method m = methodsByField.get(setterKey);
             if (m == null) {
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                methodsByField.put(f, m);
+                methodsByField.put(setterKey, m);
             }
             m.invoke(instance, result);
             return true;
@@ -883,7 +895,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * <li>{@code methodsByField} / {@code skipBytesForField} — the per-instance caches of
      * issue 08 are shared across the load tree: all clones belong to one single-threaded
      * load, and sharing lets nested structures and container elements reuse setter and
-     * annotation lookups resolved by sibling loaders;</li>
+     * annotation lookups resolved by sibling loaders. Sharing is safe for the setter cache
+     * because its key ({@link SetterKey}) includes the runtime class of the instance, so a
+     * setter resolved for one sibling subclass is never handed to another sibling reading
+     * the same inherited {@code Field} (issue 11);</li>
      * <li>{@code nestingDepth} / {@code readByteCount} — the nesting-depth guard of issue
      * 02 and the progress counter of issue 01 measure the whole load tree, so every clone
      * shares the same counter arrays.</li>

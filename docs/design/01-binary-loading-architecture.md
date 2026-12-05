@@ -124,20 +124,27 @@ and implements `load()`: iterate `FieldsBuilder.buildFields(instance, parent)` �
 `Inject` / `InjectContainer` → `readField(f)` → then ask the `ClassSwitcher` whether the instance must be replaced
 by an inheritor.
 
-Setter lookups are memoised in a per-instance map declared on `GenericLoader`:
+Setter lookups are memoised in a per-instance map declared on `GenericLoader`, keyed by the
+runtime class of the instance plus the `Field`:
 ```java
-protected final Map<Field, Method> methodsByField = new HashMap<>();
+record SetterKey(Class<?> targetType, Field field) {}
+protected final Map<SetterKey, Method> methodsByField = new HashMap<>();
 ```
 `InputStreamLoader.readField` and `GenericLoader.readString` consult that map first and call
 `ReflectionHelper.getSetter` only on a miss, so loading many records of the same structure re-uses
-the resolved `Method` per `Field` instead of reflecting again. The map is deliberately not static
+the resolved `Method` instead of reflecting again. The map is deliberately not static
 (issue 08): the resolved setter depends on the runtime class of the instance
-(`instance.getClass()`), while the key is only the `Field`, so a JVM-wide cache could return a
+(`instance.getClass()`), so a JVM-wide cache could return a
 setter resolved for a sibling subclass; per-instance caches also keep concurrent loads free of
 shared mutable state and let the cached keys (and their classes) be garbage-collected with the
-loader. The self-clones created for nested structures share both cache maps with their creator
-(issue 11): all loaders of one load tree belong to a single load, so a container of many nested
-structures pays the setter lookup once per field instead of once per element.
+loader. The self-clones created for nested structures share both cache maps with their creator:
+all loaders of one load tree belong to a single load, so a container of many nested
+structures pays the setter lookup once per field instead of once per element. Because the map is
+shared across the whole clone tree, the runtime class is part of the key (issue 11): sibling
+subclasses may each declare their own setter for a field inherited from a common parent, and a
+setter resolved for one sibling is not invocable on an instance of the other — keying by the
+`Field` alone handed the first sibling's setter to the second and failed with a raw
+`IllegalArgumentException`.
 
 Annotation metadata is memoised the same way for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
 keeps the resolved holder in a second per-instance map declared next to it:
@@ -412,7 +419,9 @@ defaults.
   `Field` — and through it the class and its classloader — forever, and could cross-contaminate
   sibling subclasses because the key is the `Field` while the cached setter is resolved against
   the instance's runtime class. Clones created for nested structures share the maps of their
-  creator, so the caches live exactly as long as one load tree.
+  creator, so the caches live exactly as long as one load tree; because of that sharing, the
+  setter-cache key is the `SetterKey` record (runtime class + `Field`), which keeps sibling
+  subclasses of one load tree from contaminating each other's entries (issue 11).
 - **No static field cache in `FieldsBuilder`** — `buildFields(Object, Object)` computes the
   ordered field array on every call (issue 09). The old static cache keyed by class-name pairs
   handed a class loaded by one classloader the `Field[]` of a same-named class

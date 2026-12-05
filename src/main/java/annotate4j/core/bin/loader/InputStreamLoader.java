@@ -50,11 +50,15 @@ public class InputStreamLoader extends GenericLoader {
 
     private void readField(Field f) throws FieldReadException {
         Class fieldType = f.getType();
-        Method m = methodsByField.get(f);
+        // the key includes the runtime class (issue 11): sibling subclasses may declare
+        // their own setters for a field inherited from a common parent, and the cache map
+        // is shared by every clone of the load tree
+        SetterKey setterKey = new SetterKey(instance.getClass(), f);
+        Method m = methodsByField.get(setterKey);
         if (m == null) {
             try {
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                methodsByField.put(f, m);
+                methodsByField.put(setterKey, m);
             } catch (NoSuchMethodException e) {
                 // skip it: a missing setter is legal for a container that already holds
                 // data — the loader fills the existing List/Map in place and never calls
