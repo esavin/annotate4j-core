@@ -24,3 +24,11 @@ jobs:
 
       - name: Build Javadoc (issue 31)
         run: mvn -B -DskipTests javadoc:javadoc
+
+      - name: Verify LICENSE and NOTICE are packaged in the JAR (issue 32)
+        run: |
+          jar_file=$(ls target/annotate4j-core-*.jar)
+          jar tf "$jar_file" | grep -qx 'META-INF/LICENSE'
+          jar tf "$jar_file" | grep -qx 'META-INF/NOTICE'
+          unzip -p "$jar_file" META-INF/LICENSE | cmp - LICENSE
+          unzip -p "$jar_file" META-INF/NOTICE | cmp - NOTICE

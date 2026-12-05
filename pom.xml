@@ -9,6 +9,25 @@
     <version>1.0</version>
     <packaging>jar</packaging>
 
+    <name>annotate4j-core</name>
+    <description>Library to load and dump binary files described with a compact set of
+        format independent annotations on plain Java classes.</description>
+    <url>https://github.com/esavin/annotate4j-core</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <scm>
+        <connection>scm:git:git@github.com:esavin/annotate4j-core.git</connection>
+        <developerConnection>scm:git:git@github.com:esavin/annotate4j-core.git</developerConnection>
+        <url>https://github.com/esavin/annotate4j-core</url>
+    </scm>
+
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -26,6 +45,20 @@
     </dependencies>
 
     <build>
+        <!-- Package the root LICENSE and NOTICE files into META-INF/ of the JAR
+             (issue 32). The root files are used directly as resources, so no
+             diverging manual copies are created. -->
+        <resources>
+            <resource>
+                <directory>${project.basedir}</directory>
+                <targetPath>META-INF</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>LICENSE</include>
+                    <include>NOTICE</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
