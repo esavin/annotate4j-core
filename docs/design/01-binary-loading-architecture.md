@@ -121,6 +121,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
     public static final int DEFAULT_MAX_NESTING_DEPTH = 256;
     public static final int DEFAULT_MAX_FIXED_STRING_BYTES = Integer.MAX_VALUE;
     protected int maxFixedStringBytes = DEFAULT_MAX_FIXED_STRING_BYTES;
+    public static final long DEFAULT_MAX_CONTAINER_ELEMENTS = Long.MAX_VALUE;
+    protected long maxContainerElements = DEFAULT_MAX_CONTAINER_ELEMENTS;
     protected int maxNestingDepth = DEFAULT_MAX_NESTING_DEPTH;
     protected final int[] nestingDepth = {0};
     Map<String, Object> injectedVariable;
@@ -224,6 +226,20 @@ previously the `long` size was narrowed to `int` only for the allocation, so a s
 allocated a zero-length buffer and then wrote into it (`ArrayIndexOutOfBoundsException`).
 `readByteArray(int)` allocates the buffer and fills it with `DataInput.readFully`, which raises
 an `EOFException` when the stream ends early.
+Allocation guards: a count taken from the stream drives allocations that happen in full
+before the first element is read — every sized array, and the buffer of a fixed-size
+`String`. Before anything is allocated, `checkDeclaredContainerSize(Field, Class, long,
+boolean)` checks the declared size of every sized container field against the
+`maxContainerElements` limit (`setMaxContainerElements(long)`, default
+`DEFAULT_MAX_CONTAINER_ELEMENTS` = no limit), and for the containers allocated in full it
+applies the two unconditional rules of `checkAllocatable(Field, String, long, int)`: a
+length above `MAX_ALLOCATABLE_LENGTH` (`Integer.MAX_VALUE - 2`, the largest array length
+the JVM allocates — HotSpot refuses more with "Requested array size exceeds VM limit"
+whatever the heap) and a size that does not fit `maxHeapBytes()` (the JVM maximum heap;
+`protected`, so a subclass or a test can pin it). A request that could never succeed fails
+with a managed `FieldReadException` instead of an `OutOfMemoryError`; the same
+`checkAllocatable` call guards `checkedFixedStringLength`. A sized list or map grows
+element by element, so only the limit applies there.
 `ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a
 string value needs a terminator or a fixed size, issue 14). With neither
 annotation the field defaults to a null-terminated string, terminator `0`; `getContainerReadSpec`
@@ -301,7 +317,8 @@ fails the load, and a sized array with that size is still rejected by the
 a `FieldReadException` naming the field and the annotation alternatives (issue 14 — the
 validator rejects such structures up front with `MissingContainerSizeException`).
 `readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
-`FieldReadException` before any array is allocated, and handles the `UNTIL_EOF` mode by
+`FieldReadException` before any array is allocated (and, through the allocation guards
+above, a length the JVM refuses or an array that can not fit the maximum heap), and handles the `UNTIL_EOF` mode by
 collecting elements into a growable buffer that is converted to the array type afterwards, so
 until-EOF reading works uniformly for arrays, lists and maps. Before the mode branch
 `readArray` rejects a primitive component type other than `byte`/`short`/`int`/`long` with a
@@ -557,6 +574,14 @@ defaults.
   unconditionally — a recursion through such a field has no base case and is additionally
   rejected statically by the validator; recursion through a container stays legal because an
   empty container terminates it, and the depth limit bounds it dynamically.
+- **Bounded allocation instead of an `OutOfMemoryError`** — a container count comes from the
+  stream, and every sized array (plus the buffer of a fixed-size `String`) is allocated in
+  full. An allocation that could never succeed — a length the JVM refuses or one that does
+  not fit the maximum heap — is rejected with the declared checked `FieldReadException`
+  before it is attempted, so a hostile or corrupted count can not end the load with an
+  `Error`; the check needs no configuration and never rejects an allocation that could have
+  succeeded. `setMaxContainerElements(long)` adds an optional hard cap on top for untrusted
+  input; it is off by default, so every previously readable size stays readable.
 - **Loader ↔ dumper symmetry (issue 10)** — `load(dump(x))` must reproduce `x` for every
   supported field type. The dumper therefore writes the terminator the loader expects
   (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`
@@ -625,5 +650,5 @@ defaults.
 - src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance and stream-EOF marker
 
 ---
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core, annotate4j.core.bin*

@@ -74,6 +74,40 @@ public abstract class GenericLoader implements Loader, Cloneable {
      */
     protected int maxFixedStringBytes = DEFAULT_MAX_FIXED_STRING_BYTES;
     /**
+     * Default value of {@link #maxContainerElements}: no limit. A list or a map grows
+     * element by element, each one paid for with bytes of the stream, so a hostile count
+     * can not exhaust the heap there, and every previously readable size stays readable.
+     * The guard that IS unconditional is the allocation check for the containers allocated
+     * in full before the first element is read (every sized array and the buffer of a
+     * fixed-size {@code String}): a length the JVM refuses or an allocation that can not fit
+     * into the maximum heap could never succeed, so it fails with a managed
+     * {@code FieldReadException} instead of an {@code OutOfMemoryError}. For untrusted input configure a lower element limit with
+     * {@link #setMaxContainerElements(long)} on top of it.
+     */
+    public static final long DEFAULT_MAX_CONTAINER_ELEMENTS = Long.MAX_VALUE;
+    /**
+     * The configured maximum number of elements of a sized container field
+     * ({@code @ContainerSize}) of this load; see {@link #setMaxContainerElements(long)}.
+     * Clones copy the value at clone time, and clones are only created during the load, so
+     * a limit set on the root loader before the load applies to the whole load tree.
+     */
+    protected long maxContainerElements = DEFAULT_MAX_CONTAINER_ELEMENTS;
+    /**
+     * The memory estimate of one element of an object array ({@code Item[]},
+     * {@code String[]}, {@code Integer[]}, ...): one reference. Every element the loader
+     * stores is a non-null object larger than a reference, so the estimate never
+     * understates the real demand.
+     */
+    private static final int REFERENCE_BYTES = 8;
+    /**
+     * The largest array length the HotSpot family of JVMs allocates: a request of
+     * {@code Integer.MAX_VALUE - 1} or {@code Integer.MAX_VALUE} elements fails there with
+     * "Requested array size exceeds VM limit" whatever the heap size, so such a count is
+     * rejected before the allocation is attempted, exactly like an allocation that does not
+     * fit the heap.
+     */
+    private static final long MAX_ALLOCATABLE_LENGTH = Integer.MAX_VALUE - 2L;
+    /**
      * The configured nesting-depth limit of this load (issue 02); see
      * {@link #setMaxNestingDepth(int)}. Clones copy the value at clone time, and clones
      * are only created during the load, so a limit set on the root loader before the load
@@ -226,6 +260,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
                         + instance.getClass().getName() + ": container size " + containerSize
                         + " exceeds " + Integer.MAX_VALUE);
             }
+            // the sized array readers allocate the whole array before the first element is
+            // read: reject a count that is not allowed or could never be allocated here
+            checkDeclaredContainerSize(f, elementType, containerSize, true);
 
             if (elementType.equals(int.class)) {
                 obj = readIntArray(containerSize, isBigEndian(f));
@@ -324,6 +361,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     + " exceeds the configured maximum " + maxFixedStringBytes
                     + " (see setMaxFixedStringBytes)");
         }
+        // the buffer is allocated in full before a byte is read: a length that can not fit
+        // into the heap could never be allocated (see checkDeclaredContainerSize)
+        checkAllocatable(f, "a String buffer of " + size + " byte(s)", size, 1);
         return (int) size;
     }
 
@@ -456,6 +496,110 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     + maxFixedStringBytes);
         }
         this.maxFixedStringBytes = maxFixedStringBytes;
+    }
+
+    /**
+     * Sets the maximum number of elements of a sized container field
+     * ({@code @ContainerSize} with a fixed {@code value()} or a counter {@code fieldName()})
+     * of this load: for arrays, lists and maps alike. The limit is an optional hard cap for
+     * untrusted input - the size of a container field is taken from the stream - on top of
+     * the unconditional heap sanity check (see {@link #DEFAULT_MAX_CONTAINER_ELEMENTS}). A
+     * declared size above the limit fails the load with a {@code FieldReadException} before
+     * anything is allocated or read. Set it on the root loader before the load; the whole
+     * load tree of clones shares it. The default is
+     * {@link #DEFAULT_MAX_CONTAINER_ELEMENTS} (no limit).
+     *
+     * @param maxContainerElements the limit in elements, not negative
+     * @throws IllegalArgumentException if {@code maxContainerElements} is negative
+     */
+    public void setMaxContainerElements(long maxContainerElements) {
+        if (maxContainerElements < 0) {
+            throw new IllegalArgumentException("maxContainerElements must not be negative, got "
+                    + maxContainerElements);
+        }
+        this.maxContainerElements = maxContainerElements;
+    }
+
+    /**
+     * The memory bound of the allocation guards: the JVM maximum heap size. Protected so a
+     * test can pin it to a fixed value and exercise the guards deterministically.
+     */
+    protected long maxHeapBytes() {
+        return Runtime.getRuntime().maxMemory();
+    }
+
+    /**
+     * Rejects the declared size of a sized container field before the container is
+     * allocated or its read loop starts. Two independent guards:
+     * <ul>
+     * <li>the configured {@link #maxContainerElements} limit
+     * ({@link #setMaxContainerElements(long)}) - for arrays, lists and maps alike, off by
+     * default;</li>
+     * <li>the unconditional allocation check for the containers that are allocated in full
+     * before the first element is read (every sized array): a length the JVM refuses or an
+     * allocation that can not fit into {@link #maxHeapBytes()} could never succeed, so the
+     * load fails with a managed {@code FieldReadException} instead of an
+     * {@code OutOfMemoryError}. A list or a map grows element by element, so only the limit
+     * applies there.</li>
+     * </ul>
+     */
+    private void checkDeclaredContainerSize(Field f, Class<?> elementType, long size,
+                                            boolean allocatedInFull) throws FieldReadException {
+        if (size > maxContainerElements) {
+            throw new FieldReadException("Container size " + size + " of field " + f.getName()
+                    + " in class " + instance.getClass().getName() + " exceeds the configured"
+                    + " maximum " + maxContainerElements + " (see setMaxContainerElements)");
+        }
+        if (allocatedInFull) {
+            checkAllocatable(f, "an array of " + size + " " + elementType.getTypeName() + " element(s)",
+                    size, bytesPerElement(elementType));
+        }
+    }
+
+    /**
+     * The allocation guard proper. Two rules reject a request that could never succeed:
+     * a length above {@link #MAX_ALLOCATABLE_LENGTH}, which the JVM refuses whatever the
+     * heap, and {@code size} elements of {@code bytesPerElement} bytes each that do not fit
+     * into {@link #maxHeapBytes()} — the comparison divides instead of multiplying, so
+     * neither operand can overflow.
+     */
+    private void checkAllocatable(Field f, String what, long size, int bytesPerElement) throws FieldReadException {
+        if (size > MAX_ALLOCATABLE_LENGTH) {
+            throw new FieldReadException("Can not allocate " + what + " for field " + f.getName()
+                    + " in class " + instance.getClass().getName() + ": the JVM does not allocate"
+                    + " an array of " + size + " element(s) (its largest array length is "
+                    + MAX_ALLOCATABLE_LENGTH + "), so the load fails before the allocation is"
+                    + " attempted (see setMaxContainerElements)");
+        }
+        long maxHeap = maxHeapBytes();
+        if (size > maxHeap / bytesPerElement) {
+            throw new FieldReadException("Can not allocate " + what + " for field " + f.getName()
+                    + " in class " + instance.getClass().getName() + ": it needs more memory"
+                    + " than the JVM maximum heap of " + maxHeap + " byte(s), so the allocation"
+                    + " could never succeed and the load fails before the heap is exhausted"
+                    + " (see setMaxContainerElements)");
+        }
+    }
+
+    /**
+     * The memory estimate of one array element: the size of the primitive type for a
+     * primitive array, {@link #REFERENCE_BYTES} for an object array. The primitive types
+     * with no stream representation never reach here (readArray rejects them first).
+     */
+    private static int bytesPerElement(Class<?> elementType) {
+        if (elementType.equals(byte.class)) {
+            return 1;
+        }
+        if (elementType.equals(short.class)) {
+            return 2;
+        }
+        if (elementType.equals(long.class)) {
+            return 8;
+        }
+        if (elementType.equals(int.class)) {
+            return 4;
+        }
+        return REFERENCE_BYTES;
     }
 
     /**
@@ -840,6 +984,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
         ContainerReadSpec spec = getContainerReadSpec(f);
         boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
+        if (!untilEof) {
+            checkDeclaredContainerSize(f, null, spec.size(), false);
+        }
         Map map = null;
         boolean newMap = false;
         try {
@@ -936,6 +1083,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
         ContainerReadSpec spec = getContainerReadSpec(f);
         boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
+        if (!untilEof) {
+            checkDeclaredContainerSize(f, null, spec.size(), false);
+        }
         List list = null;
         boolean newList = false;
         try {

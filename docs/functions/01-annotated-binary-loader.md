@@ -85,6 +85,14 @@ injects the values through the JavaBean setters.
   `FieldReadException` before any buffer is allocated (issue 15), and a configurable
   maximum (`setMaxFixedStringBytes(int)`, default `Integer.MAX_VALUE`) lets a loader over
   untrusted input reject even a near-`Integer.MAX_VALUE` length before it exhausts the heap.
+- Allocation guards: the sized array readers allocate the whole array — and a fixed-size
+  `String` its buffer — from a count taken from the stream. Before anything is allocated
+  the loader rejects a count that could never succeed with a `FieldReadException` instead of
+  an `OutOfMemoryError`: a length the JVM refuses (above `Integer.MAX_VALUE - 2`, the
+  largest array length it allocates) or one that needs more memory than the JVM maximum
+  heap. For untrusted input an optional element limit can be set on top:
+  `setMaxContainerElements(long)` (default `GenericLoader.DEFAULT_MAX_CONTAINER_ELEMENTS`,
+  no limit) caps every sized container — arrays, lists and maps alike.
 - Nested structure classes are instantiated recursively; the loader clones itself over the
   same `DataInput`, so the stream position is shared. `GenericLoader` implements `Cloneable`
   and `clone()` delegates to `super.clone()`, so the clone keeps the runtime class of the
@@ -204,6 +212,28 @@ buffer allocation instead of exhausting the heap:
 ```java
 loader.setMaxFixedStringBytes(1 << 20);
 ```
+
+The allocation guards run before anything is allocated. Every sized container field — an
+array, a list or a map — has its declared size checked against the `maxContainerElements`
+limit in `GenericLoader.checkDeclaredContainerSize(Field, Class, long, boolean)`, and for
+the containers that are allocated in full before the first element is read (every sized
+array) the same method calls `checkAllocatable(Field, String, long, int)` with the two
+unconditional rules: `size > MAX_ALLOCATABLE_LENGTH` (`Integer.MAX_VALUE - 2`, the largest
+array length the JVM allocates) and `size > maxHeapBytes() / bytesPerElement` (the division
+keeps the comparison overflow-free; `bytesPerElement` is the primitive size or
+`REFERENCE_BYTES` for an object array). `checkedFixedStringLength` closes the fixed-size
+`String` path with the same `checkAllocatable` call. `maxHeapBytes()` returns
+`Runtime.getRuntime().maxMemory()` and is `protected`, so a loader subclass — or a test —
+can pin it to a fixed value. The element limit is set on the root loader before the load and
+reaches the whole clone tree, exactly like `maxFixedStringBytes`:
+
+```java
+loader.setMaxContainerElements(1 << 20);
+```
+
+A sized `List`/`Map` is only subject to the limit: it grows element by element, each one
+paid for with bytes of the stream, so a hostile count can not exhaust the heap there and
+every previously readable size stays readable.
 
 Every nested-structure read (a nested field or a structure-typed container element) goes
 through `GenericLoader.enterNestedStructure(Class)` / `exitNestedStructure()`: the shared
@@ -456,5 +486,5 @@ The grammar-oriented annotations (`Terminal`, `NonterminalCount`, `EnumCount`,
 is the one used by `readString`.
 
 ---
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core, annotate4j.core.bin.loader*
