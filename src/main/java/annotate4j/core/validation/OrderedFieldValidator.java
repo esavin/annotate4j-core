@@ -16,6 +16,7 @@ import java.lang.reflect.Type;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -58,11 +59,20 @@ public class OrderedFieldValidator implements Validator {
                 internalValidate(clazz, field);
             }
             Class fieldType = field.getType();
-            if (Collection.class.isAssignableFrom(fieldType) && !List.class.isAssignableFrom(fieldType)) {
-                // List is the only supported collection container type.
+            if (Collection.class.isAssignableFrom(fieldType) && !List.class.equals(fieldType)) {
+                // List is the only supported collection container type, and only with the
+                // exact declared type java.util.List (issue 05): the loader and the dumper
+                // dispatch on List.class, so a concrete implementation (ArrayList,
+                // LinkedList, a user subtype, ...) or any other collection would be
+                // silently read/written as zero bytes.
                 throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
             }
-            if (List.class.isAssignableFrom(fieldType)) {
+            if (Map.class.isAssignableFrom(fieldType) && !Map.class.equals(fieldType)) {
+                // same contract for maps (issue 05): only the exact declared type
+                // java.util.Map is supported, not HashMap or any other Map subtype
+                throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
+            }
+            if (List.class.equals(fieldType)) {
                 fieldType = getListElementType(clazz, field);
             }
             if (!processedTypes.contains(fieldType)) {

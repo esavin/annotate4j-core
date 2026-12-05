@@ -138,14 +138,22 @@ public class SupportedTypeValidator implements Validator {
                 // container; a direct nested-structure field is read unconditionally
                 // (issue 02).
                 boolean containerElement = false;
-                if (List.class.isAssignableFrom(fieldType)) {
+                if (isUnsupportedContainerSubtype(fieldType)) {
+                    // issue 05: the loader and the dumper dispatch containers on the exact
+                    // List/Map classes (GenericLoader.readContainer,
+                    // OutputStreamBuilder.writeContainer), so a concrete container subtype
+                    // would be treated as a nested structure and its content silently
+                    // read/written as zero bytes — reject it up front
+                    throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
+                }
+                if (List.class.equals(fieldType)) {
                     fieldType = ((Class) ((ParameterizedType) field.getGenericType()).getActualTypeArguments()[0]);
                     if (supportedClasses.contains(fieldType)) {
                         continue;
                     }
                     containerElement = true;
                 }
-                if (Map.class.isAssignableFrom(fieldType)) {
+                if (Map.class.equals(fieldType)) {
                     ParameterizedType mapType = (ParameterizedType) field.getGenericType();
                     validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[0]);
                     validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[1]);
@@ -232,6 +240,19 @@ public class SupportedTypeValidator implements Validator {
             }
         }
 
+    }
+
+    /**
+     * True for a concrete container implementation — {@code ArrayList}, {@code LinkedList},
+     * {@code HashMap} or a user subtype of {@code List}/{@code Map} (issue 05). Only the
+     * declared types {@code java.util.List} and {@code java.util.Map} themselves are
+     * supported container types: they are the exact classes the loader and the dumper
+     * dispatch on, so any concrete subtype would be silently handled as a nested structure
+     * and its content read/written as zero bytes.
+     */
+    private static boolean isUnsupportedContainerSubtype(Class type) {
+        return (List.class.isAssignableFrom(type) && !List.class.equals(type))
+                || (Map.class.isAssignableFrom(type) && !Map.class.equals(type));
     }
 
     private void validateContainerEntryType(Class clazz, Field field, Class entryType) throws ValidationException {

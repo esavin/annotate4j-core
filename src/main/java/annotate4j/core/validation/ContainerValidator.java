@@ -91,7 +91,13 @@ public class ContainerValidator extends FieldValidator {
         }
     }
 
+    /**
+     * A container field is an array or a field declared with exactly the {@code List} or
+     * {@code Map} type (issue 05): concrete container subtypes are not supported containers —
+     * the loader and the dumper dispatch on the exact {@code List}/{@code Map} classes — and
+     * are rejected with {@code UnsupportedTypeException} by the type validators.
+     */
     private static boolean isContainer(Class type) {
-        return type.isArray() || List.class.isAssignableFrom(type) || Map.class.isAssignableFrom(type);
+        return type.isArray() || List.class.equals(type) || Map.class.equals(type);
     }
 }

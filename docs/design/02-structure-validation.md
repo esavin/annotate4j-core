@@ -77,7 +77,11 @@ For a `List` field the element type is extracted from the `ParameterizedType`, f
 both key and value types are extracted and each is checked by
 `validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
 anything else is validated recursively), for an array the
-component type; anything else is validated recursively. A class whose hierarchy has no
+component type; anything else is validated recursively. The container branches match the
+exact declared types only (`List.class.equals(fieldType)` / `Map.class.equals(fieldType)`);
+a concrete `List`/`Map` subtype is rejected up front by `isUnsupportedContainerSubtype`
+with `UnsupportedTypeException` naming the declaring class, the field and the type
+(issue 05). A class whose hierarchy has no
 `FieldOrder`-annotated field fails with `MissingOrderedFieldsException`. When the class directly
 implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each class from
 `getSubclasses()` is instantiated and checked with
@@ -106,8 +110,12 @@ own index set.
 **File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
 **Purpose:** visitor over every `FieldOrder`-annotated field; also follows nested field
 types and `HasSubclass.getSubclasses()`. `List` is the only supported collection
-container: a field whose type is a `Collection` but not a `List` is rejected with
-`UnsupportedTypeException`, and the element type of a `List` field is resolved from the
+container, and only with the exact declared type `java.util.List` (issue 05 — the loader
+and the dumper dispatch containers on the exact `List`/`Map` classes, so a concrete
+subtype such as `ArrayList`, `LinkedList` or `HashMap` would be silently read/written as
+zero bytes): a field whose type is a `Collection` but not exactly `List`, or a `Map`
+subtype that is not exactly `Map`, is rejected with `UnsupportedTypeException`, and the
+element type of a `List` field is resolved from the
 field's `ParameterizedType` by `getListElementType(Class clazz, Field field)` — a raw
 `List` or a nested generic such as `List<List<String>>` is rejected with
 `UnsupportedTypeException` instead of being parsed out of the generic type string.

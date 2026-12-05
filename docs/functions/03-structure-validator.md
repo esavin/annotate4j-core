@@ -18,6 +18,12 @@ is reported as a `ValidationException` subtype from
   itself supported, such as `String[]`), `List` of a supported type, `Map` whose key
   and value types are both supported, or a nested annotated
   class; a class hierarchy without any ordered field fails with `MissingOrderedFieldsException`.
+  The declared type of a container field must be exactly `java.util.List` or
+  `java.util.Map` (issue 05): a concrete container subtype (`ArrayList`, `LinkedList`,
+  `HashMap` or a user subtype) is rejected with `UnsupportedTypeException` naming the
+  declaring class, the field and the type, because the loader and the dumper dispatch
+  containers on the exact `List`/`Map` classes and would silently read/write such a
+  field as zero bytes.
   A type graph cycle made only of mandatory edges — nested-structure fields, which are read
   unconditionally (there is no presence marker for nullable links), and superclass links —
   has no base case, so loading such a structure would never terminate: it is rejected with
@@ -28,8 +34,10 @@ is reported as a `ValidationException` subtype from
   `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
-  `HasSubclass.getSubclasses()`. `List` is the only supported collection container: a field
-  whose type is a `Collection` but not a `List` (e.g. `Set`) fails with
+  `HasSubclass.getSubclasses()`. `List` is the only supported collection container, and
+  only with the exact declared type `java.util.List`: a field whose type is a `Collection`
+  but not exactly `List` (e.g. `Set`, `ArrayList`) or a `Map` subtype that is not exactly
+  `Map` (e.g. `HashMap`) fails with
   `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
   field's `ParameterizedType`, so a raw `List` or a nested generic such as
   `List<List<String>>` is rejected with `UnsupportedTypeException` as well.
@@ -73,6 +81,8 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG test over annotated sample classes
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
 - src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
+- src/test/java/annotate4j/core/tests/validation/ConcreteCollectionTypeValidationTest.java - TestNG test: concrete container subtypes (`ArrayList`, `LinkedList`, `HashMap`, user subtypes) are rejected, exact `List`/`Map` stay accepted (issue 05)
+- src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - consumer of validated structures
