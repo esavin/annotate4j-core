@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SpotBugs exclusions (issue 33).
+
+  The static-analysis gate fails `mvn verify` on any Medium+ finding that is NOT
+  listed here. Every exclusion below is a deliberate, reviewed decision about the
+  existing code base — a NEW finding of the same kind in new code must be fixed,
+  not added to this file.
+-->
+<FindBugsFilter>
+
+    <!--
+      Exception API of the validators: the exceptions deliberately expose the
+      reflective metadata (java.lang.reflect.Field, java.lang.Class) and the cause
+      (Throwable) they were constructed with — that data IS the diagnostic payload
+      of the exception. Field/Class instances are immutable JVM metadata and the
+      Throwable-in-exception pattern is the standard cause idiom, so the "externally
+      mutable object" here is benign; copying would only change the public API.
+    -->
+    <Match>
+        <Package name="annotate4j.core.validation.exceptions"/>
+        <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+      FieldValidator stores the java.lang.reflect.Field it validates — immutable
+      JVM metadata, not mutable application state.
+    -->
+    <Match>
+        <Class name="annotate4j.core.validation.FieldValidator"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+      ClassSwitcherImpl.setExternalClassProviders is a configuration setter by
+      design: the caller hands over the provider registry before the load starts.
+    -->
+    <Match>
+        <Class name="annotate4j.core.bin.utils.ClassSwitcherImpl"/>
+        <Method name="setExternalClassProviders"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+      keySet() iteration with a map.get(key) lookup: a performance idiom
+      (entrySet() would avoid the second hash lookup), not a defect — the maps
+      are tiny field/index tables.
+    -->
+    <Match>
+        <Class name="annotate4j.core.bin.loader.InputStreamLoader"/>
+        <Method name="injectVariable"/>
+        <Bug pattern="WMI_WRONG_MAP_ITERATOR"/>
+    </Match>
+    <Match>
+        <Class name="annotate4j.core.bin.utils.FieldsBuilder"/>
+        <Method name="buildFieldsBelow"/>
+        <Bug pattern="WMI_WRONG_MAP_ITERATOR"/>
+    </Match>
+
+    <!--
+      False positive: in readField the resolved setter Method is null-checked
+      immediately before every invocation (a missing setter is legal for a
+      container filled in place — the issue-12 contract), so the "null on some
+      path" dereference SpotBugs reports on the exception path is unreachable.
+    -->
+    <Match>
+        <Class name="annotate4j.core.bin.loader.InputStreamLoader"/>
+        <Method name="readField"/>
+        <Bug pattern="NP_NULL_ON_SOME_PATH_EXCEPTION"/>
+    </Match>
+
+</FindBugsFilter>

@@ -82,6 +82,127 @@
                 </executions>
             </plugin>
             <plugin>
+                <!-- Coverage measurement and quality gate (issue 33). -->
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.13</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                    <!-- Coverage gate (issue 33): the thresholds are set BELOW the coverage
+                         actually measured on the full test suite, so the build is green
+                         today but a coverage regression fails `mvn verify`. The gate is
+                         branch-oriented (per the issue): the bundle floor guards the
+                         overall branch/line ratio, and the public load/dump/validation
+                         API classes with their error paths are listed explicitly with
+                         per-class branch floors. -->
+                    <execution>
+                        <id>coverage-gate</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <!-- Bundle floor: measured branch 87.3%, line 84.1%. -->
+                                <rule>
+                                    <element>BUNDLE</element>
+                                    <limits>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.85</minimum>
+                                        </limit>
+                                        <limit>
+                                            <counter>LINE</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.82</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                                <!-- Core stream IO: the loader/dumper error paths.
+                                     Measured branch: GenericLoader 95.4%,
+                                     OutputStreamBuilder 92.8%, InputStreamLoader 73.1%. -->
+                                <rule>
+                                    <element>CLASS</element>
+                                    <includes>
+                                        <include>annotate4j.core.bin.loader.InputStreamLoader</include>
+                                        <include>annotate4j.core.bin.loader.GenericLoader*</include>
+                                        <include>annotate4j.core.bin.dump.OutputStreamBuilder</include>
+                                    </includes>
+                                    <limits>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.70</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                                <!-- Validation API and the shared container/field helpers:
+                                     the classes that reject invalid structures up front.
+                                     Measured branch coverage of every class in this rule
+                                     is at least 86.7%. -->
+                                <rule>
+                                    <element>CLASS</element>
+                                    <includes>
+                                        <include>annotate4j.core.bin.utils.ContainerSizeHelper*</include>
+                                        <include>annotate4j.core.bin.utils.FieldsBuilder</include>
+                                        <include>annotate4j.core.validation.ContainerValidator</include>
+                                        <include>annotate4j.core.validation.DuplicateFieldOrderIndexValidator*</include>
+                                        <include>annotate4j.core.validation.OrderedFieldValidator*</include>
+                                        <include>annotate4j.core.validation.SupportedTypeValidator*</include>
+                                        <include>annotate4j.core.validation.TypeGraphWalker*</include>
+                                        <include>annotate4j.core.validation.ValidatorImpl</include>
+                                    </includes>
+                                    <limits>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.85</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <!-- Static analysis gate (issue 33): SpotBugs catches the defect classes
+                     the issue names - unchecked casts, ignored return values and state
+                     bugs (unread/unwritten fields). The check runs in `mvn verify` and
+                     fails the build on findings of Medium rank and above. -->
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-maven-plugin</artifactId>
+                <version>4.9.8.0</version>
+                <configuration>
+                    <effort>Max</effort>
+                    <threshold>Medium</threshold>
+                    <!-- Reviewed exclusions of the existing code base; any NEW finding
+                         fails the build (see the file header for the rules). -->
+                    <excludeFilterFile>${project.basedir}/spotbugs-exclude.xml</excludeFilterFile>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>spotbugs-check</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-javadoc-plugin</artifactId>
                 <version>3.11.2</version>
