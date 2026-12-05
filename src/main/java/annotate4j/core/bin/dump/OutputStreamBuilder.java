@@ -49,10 +49,18 @@ import java.util.Map;
  * silently desynchronizing the stream. Until-EOF containers have no declared size and are
  * written as-is.
  *
- * <p>Null handling: null list elements are skipped silently (they can not be represented
- * in the stream); a map entry with a null key or value is skipped entirely, so the
- * remaining key/value pairs stay in sync. A null field value writes no value bytes; its
- * prefix/postfix are still written unless {@code skipIfFieldNull()} says otherwise.
+ * <p>Null handling (issue 12): null has no stream representation — the loader has no
+ * presence encoding — so EVERY null is rejected with a {@link FieldWriteException} before
+ * any byte of the value is written: a null root object, a null field value of any
+ * supported kind (boxed scalar, {@code String}, nested structure, {@code List}/
+ * {@code Map}/array), a null element of a list, a map or a {@code String}/object array,
+ * and a map entry with a null key or value. The exception names the full field path,
+ * including nested fields and container indices (e.g. {@code inner.values[2]}). Nothing
+ * is skipped silently (a silent skip wrote fewer elements than declared and desynchronized
+ * the loader) and no null escapes as an unwrapped {@code NullPointerException}. Because a
+ * null value is rejected before any prefix/postfix/value byte, no prefix or postfix is
+ * ever written for a null value, which makes the {@code skipIfFieldNull()} flags of
+ * {@link FieldPrefix}/{@link FieldPostfix} inert under this contract.
  *
  * <p>A field annotated with {@link SkipBytes} is preceded by the configured number of zero
  * bytes (the literal {@code value()}, or the counter field's value), mirroring the loader's
@@ -89,6 +97,12 @@ import java.util.Map;
 public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private DataOutput out;
     private Object instance;
+    /**
+     * Dotted path of the field whose value this builder is writing (issue 12), empty at
+     * the root; a nested builder inherits the path of the field or container element it
+     * was created for, so a null rejection can name the full field path.
+     */
+    private String fieldPathPrefix = "";
 
     public OutputStreamBuilder(OutputStream out) {
         this.out = new DataOutputStream(out);
@@ -101,7 +115,11 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     public void dump(Object obj) throws FieldWriteException {
         this.instance = obj;
         if (instance == null) {
-            return;
+            // issue 12: null has no stream representation - reject loudly instead of
+            // silently writing zero bytes, which would desynchronize the loader
+            throw new FieldWriteException("Can not dump null: null has no stream representation"
+                    + " (the loader has no presence encoding), so it is rejected instead of"
+                    + " silently writing zero bytes (the issue-12 null contract)");
         }
         try {
             if (writeNumber()) {
@@ -187,7 +205,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeNumber(Field f) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Class fieldType = f.getType();
         boolean bigEndian = isBigEndian(f);
         if (fieldType.equals(int.class) || fieldType.equals(Integer.class)) {
@@ -239,18 +257,26 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private void writeByte(Field f) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Byte b = (Byte) m.invoke(instance);
+        if (b == null) {
+            // issue 12: reject before writing instead of an unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         out.writeByte(b.intValue());
 
 
     }
 
     private void writeShort(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Short b = (Short) m.invoke(instance);
+        if (b == null) {
+            // issue 12: reject before writing instead of an unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         if (!bigEndian) {
             b = Short.reverseBytes(b);
         }
@@ -258,9 +284,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private void writeLong(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Long l = (Long) m.invoke(instance);
+        if (l == null) {
+            // issue 12: reject before writing instead of an unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         if (!bigEndian) {
             l = Long.reverseBytes(l);
         }
@@ -268,9 +298,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private void writeInt(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Integer i = (Integer) m.invoke(instance);
+        if (i == null) {
+            // issue 12: reject before writing instead of an unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         if (!bigEndian) {
             i = Integer.reverseBytes(i);
         }
@@ -283,11 +317,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (fieldType.equals(String.class)) {
             Method m = ReflectionHelper.getGetter(instance.getClass(), f);
             String s = (String) m.invoke(instance);
-            writePrefix(f, s == null);
-            if (s != null) {
-                writeStringValue(f, s);
+            if (s == null) {
+                // issue 12: reject before the prefix, the value and the postfix
+                throw nullValue("field " + fieldPath(f));
             }
-            writePostfix(f, s == null);
+            writePrefix(f);
+            writeStringValue(f, s);
+            writePostfix(f);
             return true;
         }
         return false;
@@ -388,16 +424,26 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                 + ", not a java.lang.Number");
     }
 
-    private void writePrefix(Field f, boolean fieldIsNull) throws IOException {
+    /**
+     * Writes the {@link FieldPrefix} bytes of the field, if any. Never invoked for a null
+     * field value: since issue 12 a null value is rejected before the prefix is written,
+     * so the {@code skipIfFieldNull()} flag is inert (one uniform null contract for every
+     * field kind).
+     */
+    private void writePrefix(Field f) throws IOException {
         FieldPrefix prefix = AnnotationHelper.getAnnotationOrNull(f, FieldPrefix.class);
-        if (prefix != null && !(fieldIsNull && prefix.skipIfFieldNull())) {
+        if (prefix != null) {
             out.write(prefix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
     }
 
-    private void writePostfix(Field f, boolean fieldIsNull) throws IOException {
+    /**
+     * Writes the {@link FieldPostfix} bytes of the field, if any. Never invoked for a
+     * null field value (see {@link #writePrefix(Field)}).
+     */
+    private void writePostfix(Field f) throws IOException {
         FieldPostfix postfix = AnnotationHelper.getAnnotationOrNull(f, FieldPostfix.class);
-        if (postfix != null && !(fieldIsNull && postfix.skipIfFieldNull())) {
+        if (postfix != null) {
             out.write(postfix.value().getBytes(StandardCharsets.ISO_8859_1));
         }
     }
@@ -411,8 +457,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * consume the bytes of the next field. A mismatch fails the dump with a
      * {@link FieldWriteException} naming the field, the expected and the actual count.
      * Until-EOF containers have no declared size and are written as-is; a null container
-     * writes no value bytes (the issue-12 null contract), so there is nothing to compare.
-     * Null elements count toward the actual size — they must not implicitly reduce it.
+     * is rejected by the field writer (the issue-12 null contract), so there is nothing to
+     * compare. Null elements count toward the actual size — they must not implicitly
+     * reduce it (issue-12 requirement: a size mismatch must not be masked by declaring
+     * {@code @ContainerSize} equal to the number of non-null elements).
      */
     private void checkContainerSize(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, FieldWriteException {
@@ -439,7 +487,8 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object container = m.invoke(instance);
         if (container == null) {
-            // a null container writes no value bytes (the issue-12 null contract)
+            // a null container is rejected by the field writer (the issue-12 null
+            // contract), so there is no element count to compare
             return;
         }
         long expected = getExpectedContainerSize(f, cs);
@@ -531,10 +580,13 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         List l = (List) m.invoke(instance);
-        if (l == null) return true;
-        Iterator iter = l.iterator();
-        while (iter.hasNext()) {
-            writeContainerElement(f, iter.next());
+        if (l == null) {
+            // issue 12: a null container is rejected before its first byte, not written
+            // as zero bytes
+            throw nullValue("field " + fieldPath(f));
+        }
+        for (int i = 0; i < l.size(); i++) {
+            writeContainerElement(f, l.get(i), fieldPath(f) + "[" + i + "]");
         }
         return true;
     }
@@ -543,20 +595,28 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Map map = (Map) m.invoke(instance);
-        if (map == null) return true;
+        if (map == null) {
+            // issue 12: a null container is rejected before its first byte, not written
+            // as zero bytes
+            throw nullValue("field " + fieldPath(f));
+        }
+        int i = 0;
         Iterator iter = map.entrySet().iterator();
         while (iter.hasNext()) {
             Map.Entry entry = (Map.Entry) iter.next();
             Object key = entry.getKey();
             Object value = entry.getValue();
             if (key == null || value == null) {
-                // null keys/values can not be represented in the stream (the loader has no
-                // null concept for map entries); the whole entry is skipped so that the
-                // remaining key/value pairs stay in sync
-                continue;
+                // issue 12: null keys/values can not be represented in the stream (the
+                // loader has no null concept for map entries); the entry is rejected
+                // instead of being skipped, because a silent skip shrinks the map on the
+                // wire and desynchronizes a sized container
+                throw nullValue((key == null ? "key" : "value") + " of entry " + i
+                        + " of map field " + fieldPath(f));
             }
-            writeContainerElement(f, key);
-            writeContainerElement(f, value);
+            writeContainerElement(f, key, fieldPath(f) + "[" + i + "].key");
+            writeContainerElement(f, value, fieldPath(f) + "[" + i + "].value");
+            i++;
         }
         return true;
     }
@@ -568,25 +628,28 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * entries null-terminated); a {@code Byte}/{@code Short}/{@code Integer}/{@code Long}
      * element as a bare number in the byte order of the container field (issue 09:
      * {@code @LittleEndian} applies to numeric container elements, sized and until-EOF
-     * alike, mirroring {@code readContainerEntry}); any other element through a cloned
-     * builder. Null elements are skipped silently - they can not be represented in the
-     * stream (documented issue-10 behavior). An array element is rejected with
+     * alike, mirroring {@code readContainerEntry}); any other element through a child
+     * builder carrying the element path. A null element is rejected with
+     * {@link FieldWriteException} naming the element path (issue 12): null can not be
+     * represented in the stream, and the previous silent skip wrote fewer elements than
+     * the container holds and desynchronized the loader. An array element is rejected with
      * {@link FieldWriteException}: the loader reads container entries through
      * {@code readClassInstance}, which can not instantiate array classes, so writing
      * nothing would silently desynchronize the stream.
      */
-    private void writeContainerElement(Field f, Object obj) throws IOException, FieldWriteException {
+    private void writeContainerElement(Field f, Object obj, String elementPath) throws IOException, FieldWriteException {
         if (obj == null) {
-            return;
+            // issue 12: reject the null element instead of skipping it silently
+            throw nullValue("field " + elementPath);
         }
         if (obj.getClass().isArray()) {
             // the loader reads container entries through readClassInstance, which can not
             // instantiate array classes - reject loudly instead of writing nothing
             throw new FieldWriteException("Can not write array element of type " + obj.getClass().getName()
-                    + " for field " + f.getName() + " of class " + instance.getClass().getName()
+                    + " for field " + elementPath + " of class " + instance.getClass().getName()
                     + ": nested arrays are not supported");
         }
-        writePrefix(f, false);
+        writePrefix(f);
         if (obj instanceof String) {
             out.write(((String) obj).getBytes(StandardCharsets.ISO_8859_1));
             out.writeByte(0);
@@ -597,15 +660,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             // @LittleEndian of the field
             writeContainerNumber((Number) obj, isBigEndian(f));
         } else {
-            DumpBuilder builder;
-            try {
-                builder = (DumpBuilder) clone();
-            } catch (CloneNotSupportedException e) {
-                throw new FieldWriteException("Can not call clone() method");
-            }
+            DumpBuilder builder = childBuilder(elementPath);
             builder.dump(obj);
         }
-        writePostfix(f, false);
+        writePostfix(f);
     }
 
     /**
@@ -675,44 +733,58 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * {@code readContainerEntry} path, which reads every non-primitive, non-{@code String}
      * element as a nested class instance. {@code @LittleEndian} of the field applies
      * element-wise to boxed numeric elements (issue 09), exactly like to list elements. A
-     * null array writes nothing (the same as a null list); null elements are skipped
-     * silently, the documented container behavior.
+     * null array or a null element is rejected with {@link FieldWriteException} (the
+     * issue-12 null contract — the same as for a {@code List}).
      */
     private boolean writeObjectArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object array = m.invoke(instance);
         if (array == null) {
-            return true;
+            // issue 12: a null container is rejected before its first byte
+            throw nullValue("field " + fieldPath(f));
         }
         int length = Array.getLength(array);
         for (int i = 0; i < length; i++) {
-            writeContainerElement(f, Array.get(array, i));
+            writeContainerElement(f, Array.get(array, i), fieldPath(f) + "[" + i + "]");
         }
         return true;
     }
 
-    private boolean writeStringArray(Field f) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, IOException {
+    private boolean writeStringArray(Field f) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, IOException, FieldWriteException {
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         String[] array = (String[]) m.invoke(instance);
+        if (array == null) {
+            // issue 12: a null container is rejected before its first byte instead of an
+            // unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         for (int i = 0; i < array.length; i++) {
             String s = array[i];
-            writePrefix(f, s == null);
-            if (s != null) {
-                // string array elements are read back as null-terminated strings
-                out.write(s.getBytes(StandardCharsets.ISO_8859_1));
-                out.writeByte(0);
+            if (s == null) {
+                // issue 12: the same uniform contract as for a null list element - reject
+                // instead of skipping the element silently
+                throw nullValue("field " + fieldPath(f) + "[" + i + "]");
             }
-            writePostfix(f, s == null);
+            writePrefix(f);
+            // string array elements are read back as null-terminated strings
+            out.write(s.getBytes(StandardCharsets.ISO_8859_1));
+            out.writeByte(0);
+            writePostfix(f);
         }
         return true;
     }
 
     private boolean writeByteArray(Field f) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         byte[] array = (byte[]) m.invoke(instance);
+        if (array == null) {
+            // issue 12: a null container is rejected before its first byte instead of an
+            // unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         for (int i = 0; i < array.length; i++) {
             byte b = array[i];
             out.writeByte(b);
@@ -721,10 +793,15 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeShortArray(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         short[] array = (short[]) m.invoke(instance);
+        if (array == null) {
+            // issue 12: a null container is rejected before its first byte instead of an
+            // unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         for (int i = 0; i < array.length; i++) {
             short b = array[i];
             if (!bigEndian) {
@@ -736,10 +813,15 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeIntArray(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         int[] array = (int[]) m.invoke(instance);
+        if (array == null) {
+            // issue 12: a null container is rejected before its first byte instead of an
+            // unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         for (int i = 0; i < array.length; i++) {
             int b = array[i];
             if (!bigEndian) {
@@ -751,10 +833,15 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeLongArray(Field f, boolean bigEndian) throws NoSuchMethodException,
-            IllegalAccessException, InvocationTargetException, IOException {
+            IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         long[] array = (long[]) m.invoke(instance);
+        if (array == null) {
+            // issue 12: a null container is rejected before its first byte instead of an
+            // unwrapped NullPointerException
+            throw nullValue("field " + fieldPath(f));
+        }
         for (int i = 0; i < array.length; i++) {
             long b = array[i];
             if (!bigEndian) {
@@ -790,22 +877,22 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         }
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object obj = m.invoke(instance);
-        if (obj != null && !isWritableNestedValue(obj)) {
+        if (obj == null) {
+            // issue 12: a null nested structure is rejected before the prefix, the value
+            // and the postfix, not silently written as zero bytes
+            throw nullValue("field " + fieldPath(f));
+        }
+        if (!isWritableNestedValue(obj)) {
             throw new FieldWriteException("Can not write field " + f.getName() + ", type: "
                     + obj.getClass().getName() + " of class " + instance.getClass().getName()
                     + ": the value is neither a supported bare number (Byte/Short/Integer/Long)"
                     + " nor a structure with @FieldOrder fields, so writing it would silently"
                     + " produce zero bytes");
         }
-        DumpBuilder builder;
-        try {
-            builder = (DumpBuilder) clone();
-        } catch (CloneNotSupportedException e) {
-            throw new FieldWriteException("Can not call clone() method");
-        }
-        writePrefix(f, obj == null);
+        DumpBuilder builder = childBuilder(fieldPath(f));
+        writePrefix(f);
         builder.dump(obj);
-        writePostfix(f, obj == null);
+        writePostfix(f);
         return true;
     }
 
@@ -837,8 +924,44 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
 
+    /**
+     * The dotted path of {@code f} within the root object being dumped (issue 12): the
+     * bare field name at the root, prefixed with the path of the enclosing field or
+     * container element for a nested builder (e.g. {@code inner.values}).
+     */
+    private String fieldPath(Field f) {
+        return fieldPathPrefix.isEmpty() ? f.getName() : fieldPathPrefix + "." + f.getName();
+    }
+
+    /**
+     * The uniform issue-12 rejection of a null value: null has no stream representation
+     * (the loader has no presence encoding), so it is rejected before any of its bytes —
+     * prefix, value or postfix — are written, instead of silently writing zero bytes and
+     * desynchronizing the loader.
+     */
+    private FieldWriteException nullValue(String path) {
+        return new FieldWriteException("Can not write null value for " + path + " of class "
+                + instance.getClass().getName() + ": null has no stream representation"
+                + " (the loader has no presence encoding), so it is rejected before any of"
+                + " its bytes are written instead of silently writing zero bytes and"
+                + " desynchronizing the loader (the issue-12 null contract)");
+    }
+
+    /**
+     * A builder over the same stream for a nested value, carrying the full path of the
+     * field or container element being written so that a null rejection inside the nested
+     * structure names the full field path (issue 12).
+     */
+    private OutputStreamBuilder childBuilder(String pathPrefix) {
+        OutputStreamBuilder child = new OutputStreamBuilder(out);
+        child.fieldPathPrefix = pathPrefix;
+        return child;
+    }
+
     @Override
     protected Object clone() throws CloneNotSupportedException {
-        return new OutputStreamBuilder(out);
+        OutputStreamBuilder clone = new OutputStreamBuilder(out);
+        clone.fieldPathPrefix = fieldPathPrefix;
+        return clone;
     }
 }

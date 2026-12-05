@@ -477,9 +477,13 @@ defaults.
   `Map` (key/value written like list elements), `long[]` and arrays of nested annotated
   classes (each element written like a list element, mirroring `readContainerEntry` /
   `readClassInstance`), and mirrors `SkipBytes` by
-  writing the configured number of zero bytes before the field. Null list elements and map
-  entries with a null key or value can not be represented in the stream and are skipped
-  silently (documented on `OutputStreamBuilder`). Since issue 06 the dumper additionally
+  writing the configured number of zero bytes before the field. Null has no stream
+  representation (the loader has no presence encoding), so since issue 12 every null — the
+  root object, a field value of any supported kind, a container itself, a list/map/array
+  element, a map key or value — is rejected by the dumper with a `FieldWriteException`
+  naming the full field path, before any byte of the value is written (the contract is
+  documented on `DumpBuilder` and `OutputStreamBuilder`; the previous silent skip of null
+  elements and zero-byte writes of null fields desynchronized the load). Since issue 06 the dumper additionally
   verifies a sized `List`/`Map`/array field before writing it: the actual element count
   (counting null elements) must equal the size `getContainerReadSpec` resolves for the
   loader, otherwise the dump fails with a `FieldWriteException` before the field's first

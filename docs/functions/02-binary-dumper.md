@@ -37,11 +37,17 @@ structure read with the loader can be written back in the same layout.
   the `0` terminator, because the loader reads string entries as null-terminated) and bare
   `Byte`/`Short`/`Integer`/`Long` elements directly (in the byte order of the container
   field, issue 09), other
-  elements through a cloned `OutputStreamBuilder`. Null list elements can not be represented
-  in the stream and are skipped silently (documented behavior).
+  elements through a child `OutputStreamBuilder` carrying the element path.
 - `Map` fields are written by iterating `entrySet()` and writing each key and each value
-  through the same mechanism as list elements; an entry with a null key or value is skipped
-  entirely so the remaining pairs stay in sync.
+  through the same mechanism as list elements.
+- Null contract (issue 12): null has no stream representation — the loader has no presence
+  encoding — so EVERY null is rejected with a `FieldWriteException` naming the full field
+  path (nested fields and container indices, e.g. `inner.values[2]`) before any byte of
+  the value is written: a null root object, a null field value of any supported kind
+  (boxed scalar, `String`, nested structure, `List`/`Map`/array), a null element of a
+  list, map or `String`/object array, and a map entry with a null key or value. Nothing is
+  skipped silently (a silent skip wrote fewer elements than the loader reads and
+  desynchronized the stream) and no null escapes as an unwrapped `NullPointerException`.
 - Sized containers (fixed `@ContainerSize(value)` or counter-based
   `@ContainerSize(fieldName, corrector)`) are verified before writing (issue 06): the actual
   element count (`size()`/array length, counting null elements) must equal the size the
@@ -63,8 +69,10 @@ structure read with the loader can be written back in the same layout.
   instead of a silently successful empty write.
 - `FieldPrefix` is emitted before a string, container-element or nested-object value and
   `FieldPostfix` after it
-  (`FieldPrefix.value()`, `FieldPostfix.value()`); their `skipIfFieldNull()` flag controls
-  whether the prefix/postfix is written when the field value is `null`.
+  (`FieldPrefix.value()`, `FieldPostfix.value()`). Their `skipIfFieldNull()` flag is inert
+  since the issue-12 null contract: a null field value is rejected before any prefix,
+  postfix or value byte is written, so the flag no longer changes the output (kept for API
+  compatibility).
 - A bare `Number` passed to `dump` is handled by `writeNumber()`, writing `Long`, `Integer`,
   `Short` or `Byte` directly.
 
@@ -128,10 +136,14 @@ counted, they do not implicitly reduce the actual size). A mismatch throws
 `FieldWriteException` naming the field, the expected and the actual count, before the first
 byte of the field — including its `SkipBytes` padding — is written, so an oversized or
 undersized container can no longer desynchronize the stream on load. Until-EOF containers
-have no declared size and are written as-is; a null container writes no value bytes and is
-not checked (the issue-12 null contract). A container field without `@ContainerSize` is not
-checked either — it is a configuration error rejected by the validator
-(`MissingContainerSizeException`).
+have no declared size and are written as-is; a null container is rejected by the field
+writer (the issue-12 null contract), so there is no element count to check. A container
+field without `@ContainerSize` is not checked either — it is a configuration error
+rejected by the validator (`MissingContainerSizeException`). Null elements count toward
+the actual size, so a size mismatch can not be masked by declaring `@ContainerSize` equal
+to the number of non-null elements (issue-12 requirement); a sized container whose raw
+size matches but which contains a null element passes the size check and is then rejected
+at the null element itself.
 
 String encoding (issue 10): every string — field values, prefix/postfix literals and
 list/array/map elements — is written as ISO-8859-1 bytes (`String.getBytes`), which is
@@ -148,9 +160,10 @@ format is byte-oriented, one byte per char.
 
 `writeContainer(Field f)` recognises `List`, `Map` and arrays. `writeMap(Field f)` iterates
 `entrySet()` and writes key and value through `writeContainerElement`, the same helper
-`writeList(Field f)` uses for elements; a null list element is skipped silently, and a map
-entry with a null key or value is skipped as a whole (the loader has no null concept for
-container entries, so a skipped null can not desynchronize the pairs). `writeArray` covers
+`writeList(Field f)` uses for elements; a null list/map/array element and a map entry with
+a null key or value are rejected with a `FieldWriteException` naming the element path
+(issue 12 — the loader has no null concept, and the previous silent skip shrank the
+container on the wire and desynchronized the load). `writeArray` covers
 `byte[]`, `int[]`, `short[]`, `long[]` (`writeLongArray`) and `String[]`; every other
 non-primitive component type goes to `writeObjectArray`, which writes each element through
 `writeContainerElement` exactly like a list element, so arrays of nested annotated classes
@@ -203,13 +216,20 @@ getter lookup and every `InvocationTargetException` thrown by a getter is rethro
 `FieldWriteException` with the original exception as its cause, so a failed dump always aborts
 with an exception instead of producing a silently truncated stream.
 
-`FieldPrefix.skipIfFieldNull()` and `FieldPostfix.skipIfFieldNull()` (default `true`) are
-honored by `writePrefix(Field, boolean)`/`writePostfix(Field, boolean)`: when the field value
-is `null` and the flag is `true`, neither the prefix/postfix nor the value is written; when
-the flag is `false`, the prefix/postfix is still emitted for a `null` value (without any value
-bytes). The flags of prefix and postfix are consulted independently. This applies to `String`
-fields, `String[]` elements and nested objects; `List` elements are unaffected because null
-list elements are skipped before any prefix is written.
+Null contract (issue 12): null has no stream representation — the loader has no presence
+encoding — so `dump` rejects every null with a `FieldWriteException` before any byte of the
+value (prefix, value or postfix) is written: the null root object, a null field value of any
+supported kind (boxed scalar, `String`, nested structure, `List`/`Map`/array — the boxed
+scalars and arrays previously escaped as unwrapped `NullPointerException`s), a null element
+of a list, map or `String`/object array, and a map entry with a null key or value (previously
+all of these were either skipped silently or written as zero bytes, desynchronizing the
+loader). The error names the full field path, threaded through nested dumps by
+`fieldPathPrefix`/`childBuilder(String)`: nested fields and container indices appear as
+`inner.values[2]`, map entries as `map[0].key`/`.value`. Because a null value never reaches
+`writePrefix(Field)`/`writePostfix(Field)`, no prefix or postfix is ever written for a null
+value and the `skipIfFieldNull()` flags of `FieldPrefix`/`FieldPostfix` (default `true`) are
+inert — one uniform documented contract for every field kind; the attributes are kept for
+API compatibility.
 
 ---
 *Last updated: 2026-12-05*
