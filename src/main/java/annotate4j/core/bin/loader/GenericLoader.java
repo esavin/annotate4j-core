@@ -238,7 +238,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             m.invoke(instance, obj);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
             throw new FieldReadException("Can not receive setter for " + instance.getClass().getName() +
-                    " class, field " + f.getName());
+                    " class, field " + f.getName(), e);
         }
         return true;
     }
@@ -572,6 +572,14 @@ public abstract class GenericLoader implements Loader, Cloneable {
             throw new FieldReadException("Can not invoke getter " + getter.getName() + ", for class " +
                     instance.getClass().getName(), e);
         }
+        if (o == null) {
+            // the counter field may have a numeric declared type yet still be null (it
+            // was never read, e.g. it carries no @FieldOrder): fail with a managed
+            // FieldReadException instead of an unchecked NullPointerException (issue 26)
+            throw new FieldReadException("The @ContainerSize counter field " + counterFieldName
+                    + " of field " + f.getName() + " in class " + instance.getClass().getName()
+                    + " is null: the counter must be a non-null java.lang.Number");
+        }
         if (o instanceof Number) {
             Number n = (Number) o;
             long raw = n.longValue();
@@ -599,7 +607,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             }
             return new ContainerReadSpec(ContainerReadMode.SIZED, size);
         }
-        throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName());
+        throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName(), counterFieldName);
     }
 
     /**
@@ -831,7 +839,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             }
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
             throw new FieldReadException("Can not call getter for " + instance.getClass().getName() +
-                    " class, field " + f.getName());
+                    " class, field " + f.getName(), e);
         }
         if (map == null) {
             map = new HashMap();

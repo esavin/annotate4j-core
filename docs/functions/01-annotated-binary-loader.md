@@ -285,7 +285,15 @@ container loop (previously a negative fixed size produced an unchecked
 combined with `fieldName` silently ignored the counter, and a corrector outside the
 counter-based mode was silently ignored). For a valid declaration `value()` wins when
 set; otherwise the getter of the counter
-field named by `fieldName()` is invoked. A raw counter value in the range -1 to -255 is the
+field named by `fieldName()` is invoked. A counter getter may have a numeric declared
+type yet still return `null` (the counter field itself is not an ordered field and was
+never read): that fails with a `FieldReadException` naming the counter field, the
+container field and the null value (issue 26 — previously the code fell through to
+`o.getClass()` and died with an unchecked `NullPointerException`). A non-numeric
+counter value raises `WrongContainerSizeFieldTypeException`, which exposes the
+container field name, the actual counter type and the counter field name through its
+getters and message (issue 26 — previously the constructor lost the container name, so
+the message ended with "for container null"). A raw counter value in the range -1 to -255 is the
 sign-extended form of an unsigned byte counter and is first reinterpreted with `raw & 0xFF`
 (so -56 becomes 200); `corrector()` is added after this reinterpretation, and a negative total
 raises `FieldReadException("Negative container size ...")`. With `untilEof() = true` — which
@@ -309,8 +317,11 @@ until-EOF reading works uniformly for arrays, lists and maps. Before the mode br
 `FieldReadException` in both modes — previously a sized array of those types fell through to
 the generic object-array branch, where the `(Object[]) Array.newInstance(...)` cast of a
 primitive array threw an unchecked `ClassCastException`. A failure to invoke the counter
-getter is wrapped in `FieldReadException("Can not invoke getter ...")`; a missing getter still
-raises `WrongContainerSizeFieldException`.
+getter is wrapped in `FieldReadException("Can not invoke getter ...")` with the original
+`InvocationTargetException` kept as the cause; a missing getter still
+raises `WrongContainerSizeFieldException`. The same cause-preservation rule applies to
+the reflective setter invocation of `readArray` and the getter invocation of `readMap`
+(issue 26 — both previously dropped the cause).
 
 Until-EOF termination is decided per element in `readList`/`readMap`/`readArray`: before each
 element the loader records `streamPosition()` — the byte count of the `CountingInputStream`

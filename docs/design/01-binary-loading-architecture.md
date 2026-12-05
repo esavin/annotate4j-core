@@ -261,7 +261,16 @@ the unsigned value 200, read as -56, yields 200); `getContainerReadSpec` applies
 itself is overflow-safe (`Math.addExact`, issue 17), so a counter + corrector sum that
 does not fit in a `long` raises `FieldReadException("Container size overflow ...")`
 instead of wrapping around into a small, negative or `Long.MAX_VALUE` size — the same
-rule applies to the expected-size computation of the dumper.
+rule applies to the expected-size computation of the dumper. A counter getter that
+returns `null` (a numeric declared type does not guarantee a value: the counter field
+may never be read) fails with a `FieldReadException` naming the counter field, the
+container field and the null value, and a non-numeric counter value fails with
+`WrongContainerSizeFieldTypeException` carrying the container field name, the actual
+counter type and the counter field name (issue 26 — previously a null counter died with
+an unchecked `NullPointerException` and the exception constructor lost the container
+name, so its message ended with "for container null"); the reflective setter invocation
+of `readArray` and the getter invocation of `readMap` keep the original
+`InvocationTargetException` as the cause of their `FieldReadException` (issue 26).
 `getContainerReadSpec` first checks the declaration against the rules shared with the
 dumper and the validator (`ContainerSizeHelper.checkDeclaration`, issue 16) and rejects an
 invalid or contradictory one with a `FieldReadException` before any allocation or
