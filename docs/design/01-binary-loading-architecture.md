@@ -93,7 +93,9 @@ forever. `buildFields` fails fast with `IllegalArgumentException` when the paren
 not an ancestor of the instance class (previously a bare `NullPointerException` deep in the
 recursion). The method is called with the *parent object* so that, after a class switch, only
 the fields not yet read are returned (the recursive walk stops when it reaches the parent
-object's class, by class identity).
+object's class, by class identity). A parent object of the SAME class as the instance —
+reachable through a self-switch — yields an empty array (issue 25): nothing is declared
+below the class itself, so the already-read fields are never returned twice.
 `buildFields(Class clazz)` is the simpler variant used by the validator (a `Set<Field>`).
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)

@@ -27,7 +27,9 @@ public class FieldsBuilder {
      *                 and its ancestors are not included; pass {@code null} (no parent —
      *                 issue 14 replaced the {@code new Object()} marker with an explicit
      *                 null) or an {@code Object} instance to include the whole hierarchy
-     * @return the ordered fields of {@code instance} declared below {@code parent}'s class
+     * @return the ordered fields of {@code instance} declared below {@code parent}'s
+     *         class; empty when {@code parent}'s class IS the instance class (nothing
+     *         is declared below the class itself — issue 25)
      * @throws IllegalArgumentException if {@code instance} is {@code null}, or {@code parent}
      *         is not an instance of a class in {@code instance}'s hierarchy
      */
@@ -48,8 +50,15 @@ public class FieldsBuilder {
      * Returns the ordered fields declared by {@code instanceClass} and its superclasses
      * strictly below {@code parentClass} (the {@code parentClass} fields themselves are
      * excluded — they were already read by the time the walk reaches the parent object).
+     * When {@code instanceClass} IS {@code parentClass} (a parent object of the same
+     * class as the instance, e.g. after a self-switch) nothing is below the parent
+     * class, so the result is empty (issue 25): without the check the walk never met
+     * the boundary and returned the fields of the whole hierarchy again.
      */
     private static Field[] buildFieldsBelow(Class<?> instanceClass, Class<?> parentClass) {
+        if (instanceClass == parentClass) {
+            return new Field[0];
+        }
         Field[] fs = instanceClass.getDeclaredFields();
 
         Class<?> superClass = instanceClass.getSuperclass();
