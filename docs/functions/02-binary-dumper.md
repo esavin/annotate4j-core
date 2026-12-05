@@ -246,8 +246,15 @@ used when `dump` receives a bare `Number` is likewise always big-endian. Values 
 JavaBean getters (`ReflectionHelper.getGetter(instance.getClass(), f)`), so a public getter is
 required for every ordered field.
 
-Cloning (`OutputStreamBuilder.clone()`) returns a new builder over the same `DataOutput`, which
-is how nesting reuses one output stream.
+Cloning (`OutputStreamBuilder.clone()`): every nested value (a nested structure field, a
+list/map/object-array element) is written by a child builder created via `clone()` over the
+same `DataOutput`, which is how nesting reuses one output stream. `clone()` delegates to
+`super.clone()`, so the clone keeps the runtime class of the builder — a subclass with an
+overridden `dump()` also handles the nested values (issue 23, the dump analogue of the loader
+issue 11). The copy is shallow: the `DataOutput` and any fields a subclass adds are shared
+with the clone by reference; a subclass with mutable per-dump state that must not be shared
+between the root and the nested builders has to override `clone()` and copy or reset that
+state itself (`instance` needs no handling — `dump(Object)` overwrites it on every call).
 
 Error handling: `dump(Object)` never swallows a write failure. Every `IOException` (from the
 stream or from `writeNumber()`), every `NoSuchMethodException`/`IllegalAccessException` from the

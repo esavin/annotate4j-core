@@ -1082,18 +1082,40 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     /**
      * A builder over the same stream for a nested value, carrying the full path of the
      * field or container element being written so that a null rejection inside the nested
-     * structure names the full field path (issue 12).
+     * structure names the full field path (issue 12). The child is created with
+     * {@link #clone()}, so it keeps the runtime type of this builder: a subclass with an
+     * overridden {@code dump()} stays in charge of the whole dump tree instead of being
+     * silently replaced by a plain {@code OutputStreamBuilder} for nested values
+     * (issue 23).
      */
-    private OutputStreamBuilder childBuilder(String pathPrefix) {
-        OutputStreamBuilder child = new OutputStreamBuilder(out);
+    private OutputStreamBuilder childBuilder(String pathPrefix) throws FieldWriteException {
+        OutputStreamBuilder child;
+        try {
+            child = (OutputStreamBuilder) this.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new FieldWriteException("Can not call clone() method");
+        }
         child.fieldPathPrefix = pathPrefix;
         return child;
     }
 
+    /**
+     * Clones this builder for writing one nested value (see {@link #childBuilder}). The
+     * clone is created with {@code super.clone()}, so it keeps the runtime type of this
+     * builder: a subclass with an overridden {@code dump()} stays in charge of the whole
+     * dump tree instead of being silently replaced by a plain {@code OutputStreamBuilder}
+     * for nested values (issue 23 — the dump analogue of the loader issue 11).
+     *
+     * <p>The copy is shallow: {@code out} is shared deliberately — every builder of one
+     * dump tree writes to the same stream and must see one stream position — and any
+     * fields a subclass adds are shared with the clone by reference. A subclass with
+     * mutable per-dump state that must NOT be shared between the root and the nested
+     * builders has to override {@code clone()} and copy or reset that state itself;
+     * {@code instance} needs no handling because {@code dump()} overwrites it first thing
+     * on every call.
+     */
     @Override
     protected Object clone() throws CloneNotSupportedException {
-        OutputStreamBuilder clone = new OutputStreamBuilder(out);
-        clone.fieldPathPrefix = fieldPathPrefix;
-        return clone;
+        return super.clone();
     }
 }
