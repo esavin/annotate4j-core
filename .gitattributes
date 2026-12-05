@@ -1,0 +1,4 @@
+# Maven Wrapper scripts (issue 34): mvnw.cmd is a Windows batch file and must
+# keep CRLF line endings; mvnw is a POSIX shell script and must keep LF.
+mvnw text eol=lf
+mvnw.cmd text eol=crlf
