@@ -1,5 +1,6 @@
 package annotate4j.core.bin.utils;
 
+import annotate4j.core.bin.exceptions.CastException;
 import annotate4j.core.bin.exceptions.ClassesNotInSameHierarchyException;
 import annotate4j.core.bin.exceptions.FieldReadException;
 

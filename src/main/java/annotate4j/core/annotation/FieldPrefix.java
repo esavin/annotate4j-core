@@ -7,7 +7,6 @@ import java.lang.annotation.Target;
 
 /**
  * Specify prefix for field. This prefix will be written before the field when this field is dumped
- * <p/>
  *
  * <p>Round-trip contract (issue 30): the literal is encoded as ISO-8859-1 and written by
  * the dumper before a {@code String} value, a nested object and every container element

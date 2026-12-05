@@ -7,7 +7,6 @@ import java.lang.annotation.Target;
 
 /**
  * Specify postfix for field. This postfix will be written after the field when this field is dumped
- * <p/>
  *
  * <p>Round-trip contract (issue 30): the literal is encoded as ISO-8859-1 and written by
  * the dumper after a {@code String} value (after its terminator, when one is active), a

@@ -32,6 +32,21 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.11.2</version>
+                <configuration>
+                    <!-- Doclint level (issue 31): keep all strict checks (broken HTML,
+                         unsupported tags, bad references and syntax problems are build
+                         errors) but disable the 'missing' category — absent comments,
+                         @param/@return/@throws descriptions in the legacy codebase are
+                         warnings-only noise and are not enforced. -->
+                    <additionalOptions>
+                        <additionalOption>-Xdoclint:all,-missing</additionalOption>
+                    </additionalOptions>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 

@@ -17,9 +17,9 @@ import java.util.logging.Logger;
 /**
  * Implements the Visitor design pattern. Visits all fields annotated with <code>FieldOrder</code> annotation and
  * call for each field <code>internalValidate</code> method.
- * <p/>
+ * <p>
  * Add your custom validators in <code>internalValidate</code> method.
- * <p/>
+ * <p>
  * The type graph is traversed by the shared {@link TypeGraphWalker} (issue 19): nested
  * structures are visited wherever they appear — as ordinary field types, as {@code List}
  * elements, as {@code Map} keys/values, as array components and as {@code HasSubclass}

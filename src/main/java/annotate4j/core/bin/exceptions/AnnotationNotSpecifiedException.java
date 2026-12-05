@@ -30,8 +30,8 @@ public class AnnotationNotSpecifiedException extends FieldReadException {
     /**
      * Returns the detail message string of this throwable.
      *
-     * @return the detail message string of this <tt>Throwable</tt> instance
-     *         (which may be <tt>null</tt>).
+     * @return the detail message string of this {@code Throwable} instance
+     *         (which may be {@code null}).
      */
     @Override
     public String getMessage() {

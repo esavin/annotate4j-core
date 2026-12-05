@@ -21,3 +21,6 @@ jobs:
 
       - name: Build and test
         run: mvn -B verify
+
+      - name: Build Javadoc (issue 31)
+        run: mvn -B -DskipTests javadoc:javadoc
