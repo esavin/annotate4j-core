@@ -69,7 +69,10 @@ public class InputStreamLoader extends GenericLoader {
         try {
             int skipBytes = getSkipBytes(f);
             if (skipBytes > 0) {
-                in.skipBytes(skipBytes);
+                // count the actually skipped bytes (issue 01): skipBytes may skip fewer at
+                // the end of the stream, and only real progress may pass the zero-progress
+                // check of the until-EOF container loops
+                readByteCount[0] += in.skipBytes(skipBytes);
             }
             boolean b = false;
             try {

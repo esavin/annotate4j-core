@@ -98,6 +98,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected Object instance = null;
     Object parent = null;
     CountingInputStream countingStream;
+    protected final long[] readByteCount = {0};
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
@@ -193,7 +194,10 @@ created the list itself.
 
 The numeric read helpers (`readLong`, `readInt`, `readShort`, `readByte`) and the array
 readers (`readByteArray`, `readShortArray`, `readIntArray`, `readLongArray`) are thin wrappers
-over `DataInput`; the loader keeps no byte counter of its own.
+over `DataInput` that additionally accumulate the bytes they consume into the shared
+`readByteCount` counter (issue 01) — together with `readNullTerminatedString` and the
+actually skipped bytes of `SkipBytes` in `InputStreamLoader.readField`, they cover every read
+path of the loader tree.
 
 Container and skip counts resolved from a counter field (`ContainerSize.fieldName()` /
 `SkipBytes.fieldName()`) treat a raw counter value in the range -1 to -255 as the sign-extended
@@ -226,6 +230,17 @@ while an advanced position means the element is truncated and the load fails wit
 `EntrySizeSupportLoader` in annotate4j-classfile can mirror the behaviour). Over a raw
 `DataInput` without byte counting the partial-instance marker is the fallback truncation
 evidence. A sized container never treats end of stream as normal termination.
+
+Zero-progress guard (issue 01): after every successfully read until-EOF element or map pair
+the loops compare `GenericLoader.progressMarker()` with the value recorded before the element
+and fail fast with `FieldReadException("Element ... consumed no bytes: ...")` — before the
+element is added — when nothing was consumed: a zero-width element never requests the stream,
+so the loop would otherwise add elements until the heap is exhausted. `progressMarker()` is
+the `CountingInputStream` position when the stream is counted, and the `readByteCount`
+counter over a raw `DataInput`: every read operation of the loader tree accumulates the bytes
+it consumes into that shared `long[1]` field (`super.clone()` keeps the reference, so all
+clones of one load tree update the same counter), and two unknown (-1) positions are never
+mistaken for a zero-byte read.
 
 ### Class switching
 **File:** src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java
@@ -369,7 +384,11 @@ defaults.
   with a partial last element. The boundary decision uses exact byte positions from the shared
   `CountingInputStream`, so even a scalar element cut in half is detected; the
   partial-instance marker remains only as the fallback for loaders over a raw `DataInput` and
-  as the carrier of a partially read top-level structure.
+  as the carrier of a partially read top-level structure. An until-EOF element that consumes
+  no bytes at all is rejected with a fail-fast `FieldReadException` before it is added
+  (issue 01 — such a zero-width element never reaches the end of stream, so the container
+  would otherwise grow until the heap is exhausted); progress over a raw `DataInput` is
+  measured by the shared `readByteCount` counter of the loader tree.
 - **Loader ↔ dumper symmetry (issue 10)** — `load(dump(x))` must reproduce `x` for every
   supported field type. The dumper therefore writes the terminator the loader expects
   (`StringTerminator.value()`, the default `0`, none for a `ContainerSize` string, always `0`
@@ -417,5 +436,5 @@ defaults.
 - src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance
 
 ---
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core, annotate4j.core.bin*

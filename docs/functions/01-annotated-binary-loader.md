@@ -34,6 +34,12 @@ injects the values through the JavaBean setters.
   field ("Truncated stream: ..."), instead of silently accepting a partial last element
   (issue 14). The boundary decision is exact: the loader counts the bytes consumed from the
   stream, so even a scalar element cut in half (e.g. two bytes of an `int`) is detected.
+- An until-EOF element (or map pair) that is read successfully but consumes no bytes fails
+  the load fast with a `FieldReadException` ("... consumed no bytes: ...") before it is added
+  to the container (issue 01): such a zero-width element never requests the stream, so the
+  loop would otherwise never see the end of stream and would grow the container until the
+  heap is exhausted. Over a raw `DataInput` — where no byte position is available — progress
+  is measured by a read-operation byte counter shared by the whole loader tree.
 - Containers that already hold data are appended to: if the field's getter returns a `List` /
   `Map`, the loader fills that same instance and no setter is called; a setter is only required
   when the loader has to create the container itself.
@@ -208,6 +214,18 @@ counting, the partial-instance marker of the nested load is the fallback evidenc
 partially read element. A sized container never treats end of stream as normal termination:
 the `FieldReadException` propagates unchanged.
 
+Zero progress is rejected per element in the same loops (issue 01): after every successfully
+read until-EOF element or map pair the loader compares `progressMarker()` with the value
+recorded before the element — an unchanged marker means the element consumed no bytes, so it
+never requests the stream and the loop would add elements forever; the load fails fast with
+`FieldReadException("Element ... consumed no bytes: ...")` before the element is added.
+`progressMarker()` is the `CountingInputStream` position when the stream is counted, and the
+`readByteCount` counter otherwise: every read path of the loader tree (the numeric read
+helpers, the array readers, `readNullTerminatedString`, and the actually skipped bytes of
+`SkipBytes`) accumulates the bytes it consumed into that `long[1]` field, which `super.clone()`
+shares across the whole load tree — so over a raw `DataInput`, where `streamPosition()`
+returns -1, two unknown positions are never mistaken for a zero-byte read.
+
 Skipping is resolved per field by `GenericLoader.getSkipBytes(Field f)`, called at the start of
 `InputStreamLoader.readField` and applied with `in.skipBytes(skipBytes)` only when the result is
 greater than zero. The annotation itself is cached in the per-instance
@@ -245,5 +263,5 @@ The grammar-oriented annotations (`Terminal`, `NonterminalCount`, `EnumCount`,
 is the one used by `readString`.
 
 ---
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core, annotate4j.core.bin.loader*

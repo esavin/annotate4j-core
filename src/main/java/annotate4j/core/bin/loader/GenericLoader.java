@@ -36,6 +36,15 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * the truncated-element detection falls back to the partial-instance marker.
      */
     CountingInputStream countingStream;
+    /**
+     * Bytes consumed by the read operations of this loader tree, shared by every clone of
+     * the tree (issue 01). It backs the zero-progress detection of until-EOF containers
+     * when the loader was created over a raw {@code DataInput}: {@code streamPosition()}
+     * returns -1 there, and two unknown (-1) positions must not be mistaken for a zero-byte
+     * element, so progress is measured by this counter instead. One array element is used
+     * so that {@code super.clone()} shares the counter across the whole load tree.
+     */
+    protected final long[] readByteCount = {0};
     Map<String, Object> injectedVariable;
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
@@ -73,8 +82,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             int b;
             while ((b = in.readUnsignedByte()) != (terminator & 0xFF)) {
+                readByteCount[0]++;
                 buf.write(b);
             }
+            readByteCount[0]++; // the terminator byte itself
             return buf.toString(StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
             throw new FieldReadException("Can not read bytes for null-terminated string", e);
@@ -172,6 +183,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         long l = 0;
         while (true) {
             long elementStart = streamPosition();
+            long progressStart = progressMarker();
             Object o;
             try {
                 o = readContainerEntry(elementType, null);
@@ -184,6 +196,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     break;
                 }
                 throw fre;
+            }
+            if (progressMarker() == progressStart) {
+                // a zero-width element never requests the stream, so the loop would never
+                // see the end of stream: fail fast before the element is added (issue 01)
+                throw zeroProgressException(f, l);
             }
             elements.add(o);
             l++;
@@ -199,6 +216,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         byte[] bArray = new byte[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             int i = in.readUnsignedByte();
+            readByteCount[0]++;
             bArray[l] = (byte) i;
         }
         return bArray;
@@ -208,6 +226,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         long[] lArray = new long[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             long i = in.readLong();
+            readByteCount[0] += 8;
             lArray[l] = i;
         }
         return lArray;
@@ -217,6 +236,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         short[] sArray = new short[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             int i = in.readUnsignedShort();
+            readByteCount[0] += 2;
 
             sArray[l] = (short) i;
         }
@@ -227,6 +247,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         int[] iArray = new int[(int) containerSize];
         for (int l = 0; l < containerSize; l++) {
             int i = in.readInt();
+            readByteCount[0] += 4;
 
             iArray[l] = i;
         }
@@ -345,6 +366,18 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     /**
+     * Monotonic progress marker of the until-EOF container loops (issue 01): the exact byte
+     * position when the stream is counted, otherwise the byte count accumulated by the read
+     * operations of the loader tree (see {@link #readByteCount}). Unlike
+     * {@link #streamPosition()} it never returns -1, so an element read that left the marker
+     * unchanged is guaranteed to have consumed no bytes — two unknown (-1) positions are
+     * never mistaken for a zero-byte read.
+     */
+    protected long progressMarker() {
+        return countingStream == null ? readByteCount[0] : countingStream.getCount();
+    }
+
+    /**
      * True when the failure was caused by an end of stream: an {@code EOFException} found
      * anywhere in the cause chain of the {@code FieldReadException}.
      */
@@ -383,6 +416,18 @@ public abstract class GenericLoader implements Loader, Cloneable {
         return new FieldReadException("Truncated stream: unexpected end of stream in the middle of element "
                 + elementIndex + " of container field " + f.getName() + " in class "
                 + instance.getClass().getName(), cause);
+    }
+
+    /**
+     * The failure raised when an until-EOF container element was read successfully but
+     * consumed no bytes (issue 01): such an element never requests the stream, so the loop
+     * would never see the end of stream and would add elements until the heap is exhausted.
+     * The load fails fast instead, before the element is added to the container.
+     */
+    protected FieldReadException zeroProgressException(Field f, long elementIndex) {
+        return new FieldReadException("Element " + elementIndex + " of container field " + f.getName()
+                + " in class " + instance.getClass().getName() + " consumed no bytes:"
+                + " an until-EOF container can not make progress and would read elements forever");
     }
 
     protected int getSkipBytes(Field f) throws FieldReadException {
@@ -509,6 +554,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             // is checked before the key, so an EOF after a complete key (or in the middle of
             // one) is a truncated stream, not a normal termination (issue 14)
             long pairStart = streamPosition();
+            long progressStart = progressMarker();
             Object key;
             Object value;
             try {
@@ -523,6 +569,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     break;
                 }
                 throw fre;
+            }
+            if (Long.MAX_VALUE == containerSize && progressMarker() == progressStart) {
+                // a zero-width pair never requests the stream, so the loop would never see
+                // the end of stream: fail fast before the pair is added (issue 01)
+                throw zeroProgressException(f, l);
             }
             map.put(key, value);
             l++;
@@ -565,6 +616,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         long l = 0;
         while (l < containerSize) {
             long elementStart = streamPosition();
+            long progressStart = progressMarker();
             Object o;
             try {
                 o = readContainerEntry(clazz, f);
@@ -577,6 +629,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     break;
                 }
                 throw fre;
+            }
+            if (Long.MAX_VALUE == containerSize && progressMarker() == progressStart) {
+                // a zero-width element never requests the stream, so the loop would never
+                // see the end of stream: fail fast before the element is added (issue 01)
+                throw zeroProgressException(f, l);
             }
             list.add(o);
             l++;
@@ -617,22 +674,30 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     private Long readLong() throws IOException {
-        return in.readLong();
+        long v = in.readLong();
+        readByteCount[0] += 8;
+        return v;
 
     }
 
     private Integer readInt() throws IOException {
-        return in.readInt();
+        int v = in.readInt();
+        readByteCount[0] += 4;
+        return v;
 
     }
 
     private Short readShort() throws IOException {
-        return (short) in.readUnsignedShort();
+        short v = (short) in.readUnsignedShort();
+        readByteCount[0] += 2;
+        return v;
 
     }
 
     private Byte readByte() throws IOException {
-        return (byte) in.readUnsignedByte();
+        byte v = (byte) in.readUnsignedByte();
+        readByteCount[0]++;
+        return v;
 
     }
 
