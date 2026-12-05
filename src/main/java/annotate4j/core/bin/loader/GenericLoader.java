@@ -52,6 +52,24 @@ public abstract class GenericLoader implements Loader, Cloneable {
      */
     public static final int DEFAULT_MAX_NESTING_DEPTH = 256;
     /**
+     * Default value of {@link #maxFixedStringBytes} (issue 15): {@link Integer#MAX_VALUE}
+     * keeps every size readable that was readable before the limit existed — the guard
+     * against sizes that can not be allocated at all ({@code < 0} or
+     * {@code > Integer.MAX_VALUE}) is unconditional and does not depend on this setting.
+     * For untrusted input configure a lower limit with {@link #setMaxFixedStringBytes(int)}
+     * so that even a size near {@code Integer.MAX_VALUE} is rejected before the buffer
+     * allocation instead of exhausting the heap.
+     */
+    public static final int DEFAULT_MAX_FIXED_STRING_BYTES = Integer.MAX_VALUE;
+    /**
+     * The configured maximum size in bytes of a fixed-size {@code String} field
+     * ({@code @ContainerSize}) of this load (issue 15); see
+     * {@link #setMaxFixedStringBytes(int)}. Clones copy the value at clone time, and clones
+     * are only created during the load, so a limit set on the root loader before the load
+     * applies to the whole load tree.
+     */
+    protected int maxFixedStringBytes = DEFAULT_MAX_FIXED_STRING_BYTES;
+    /**
      * The configured nesting-depth limit of this load (issue 02); see
      * {@link #setMaxNestingDepth(int)}. Clones copy the value at clone time, and clones
      * are only created during the load, so a limit set on the root loader before the load
@@ -139,7 +157,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
                         + f.getName() + " in class " + instance.getClass().getName()
                         + ": a string value needs a terminator (StringTerminator) or a fixed size");
             }
-            result = new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1);
+            result = new String(readByteArray(checkedFixedStringLength(f, getContainerReadSpec(f).size())),
+                    StandardCharsets.ISO_8859_1);
         } else {
             result = readNullTerminatedString((byte) 0); // default: null-terminated string
         }
@@ -182,7 +201,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
             if (elementType.equals(int.class)) {
                 obj = readIntArray(containerSize, isBigEndian(f));
             } else if (elementType.equals(byte.class)) {
-                obj = readByteArray(containerSize);
+                // the > Integer.MAX_VALUE guard above makes the narrowing exact
+                obj = readByteArray((int) containerSize);
             } else if (elementType.equals(short.class)) {
                 obj = readShortArray(containerSize, isBigEndian(f));
             } else if (elementType.equals(long.class)) {
@@ -248,13 +268,47 @@ public abstract class GenericLoader implements Loader, Cloneable {
         return array;
     }
 
-    private byte[] readByteArray(long containerSize) throws IOException {
-        byte[] bArray = new byte[(int) containerSize];
-        for (int l = 0; l < containerSize; l++) {
-            int i = in.readUnsignedByte();
-            readByteCount[0]++;
-            bArray[l] = (byte) i;
+    /**
+     * Converts the resolved {@code long} size of a fixed-size {@code String} field into the
+     * one checked {@code int} length that drives BOTH the buffer allocation and the read
+     * (issue 15). Before this guard the {@code long} size was narrowed to {@code int} only
+     * for the allocation while the read loop kept the original {@code long}, so a size of
+     * {@code 2^32} allocated a zero-length buffer and then wrote into it
+     * ({@code ArrayIndexOutOfBoundsException}), and other out-of-range sizes produced
+     * {@code NegativeArraySizeException} or an uncontrolled allocation. A size outside
+     * {@code 0..Integer.MAX_VALUE}, or above the configured {@link #maxFixedStringBytes}
+     * maximum, fails here with a {@code FieldReadException} — before anything is allocated.
+     */
+    private int checkedFixedStringLength(Field f, long size) throws FieldReadException {
+        if (size < 0) {
+            throw new FieldReadException("Negative size " + size + " for String field " + f.getName()
+                    + " in class " + instance.getClass().getName());
         }
+        if (size > Integer.MAX_VALUE) {
+            throw new FieldReadException("Can not allocate buffer for String field " + f.getName()
+                    + " in class " + instance.getClass().getName() + ": size " + size
+                    + " exceeds " + Integer.MAX_VALUE);
+        }
+        if (size > maxFixedStringBytes) {
+            throw new FieldReadException("Size " + size + " of String field " + f.getName()
+                    + " in class " + instance.getClass().getName()
+                    + " exceeds the configured maximum " + maxFixedStringBytes
+                    + " (see setMaxFixedStringBytes)");
+        }
+        return (int) size;
+    }
+
+    /**
+     * Reads exactly {@code length} bytes (issue 15): the checked {@code int} length is used
+     * both for the buffer allocation and for the read, so no {@code long}-to-{@code int}
+     * narrowing can desynchronize the two. {@code DataInput.readFully} guarantees the exact
+     * count and raises an {@code EOFException} when the stream ends earlier — the caller
+     * wraps it into a {@code FieldReadException} with the stream-EOF marker (issue 03).
+     */
+    private byte[] readByteArray(int length) throws IOException {
+        byte[] bArray = new byte[length];
+        in.readFully(bArray);
+        readByteCount[0] += length;
         return bArray;
     }
 
@@ -352,6 +406,27 @@ public abstract class GenericLoader implements Loader, Cloneable {
             throw new IllegalArgumentException("maxNestingDepth must be at least 1, got " + maxNestingDepth);
         }
         this.maxNestingDepth = maxNestingDepth;
+    }
+
+    /**
+     * Sets the maximum size in bytes of a fixed-size {@code String} field
+     * ({@code @ContainerSize}) of the load (issue 15). The limit exists for untrusted
+     * input: without it a declared size up to {@link Integer#MAX_VALUE} passes the
+     * allocation guard and can exhaust the heap before the stream is ever read. A declared
+     * size above the limit fails the load with a {@code FieldReadException} before any
+     * buffer is allocated. Set it on the root loader before the load; the whole load tree
+     * of clones shares it. The default is {@link #DEFAULT_MAX_FIXED_STRING_BYTES}
+     * ({@link Integer#MAX_VALUE}), which keeps every previously readable size readable.
+     *
+     * @param maxFixedStringBytes the limit in bytes, not negative
+     * @throws IllegalArgumentException if {@code maxFixedStringBytes} is negative
+     */
+    public void setMaxFixedStringBytes(int maxFixedStringBytes) {
+        if (maxFixedStringBytes < 0) {
+            throw new IllegalArgumentException("maxFixedStringBytes must not be negative, got "
+                    + maxFixedStringBytes);
+        }
+        this.maxFixedStringBytes = maxFixedStringBytes;
     }
 
     /**

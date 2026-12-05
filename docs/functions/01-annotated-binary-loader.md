@@ -56,7 +56,11 @@ injects the values through the JavaBean setters.
   terminator byte (`StringTerminator.value()`, default `0`) ends the value. Otherwise, with
   `ContainerSize` the length is taken from the annotation. With neither annotation the field is
   read as a null-terminated string (terminator `0`). Bytes are decoded one byte per char
-  (ISO-8859-1); when both annotations are present `StringTerminator` wins.
+  (ISO-8859-1); when both annotations are present `StringTerminator` wins. A fixed
+  `ContainerSize` length outside `0..Integer.MAX_VALUE` is rejected with a
+  `FieldReadException` before any buffer is allocated (issue 15), and a configurable
+  maximum (`setMaxFixedStringBytes(int)`, default `Integer.MAX_VALUE`) lets a loader over
+  untrusted input reject even a near-`Integer.MAX_VALUE` length before it exhausts the heap.
 - Nested structure classes are instantiated recursively; the loader clones itself over the
   same `DataInput`, so the stream position is shared. `GenericLoader` implements `Cloneable`
   and `clone()` delegates to `super.clone()`, so the clone keeps the runtime class of the
@@ -156,6 +160,16 @@ without it the default `GenericLoader.DEFAULT_MAX_NESTING_DEPTH` (256) applies:
 loader.setMaxNestingDepth(512);
 ```
 
+A maximum size in bytes for fixed-size `String` fields (`@ContainerSize`) can be set the
+same way (issue 15); without it the default `GenericLoader.DEFAULT_MAX_FIXED_STRING_BYTES`
+(`Integer.MAX_VALUE`) applies. For untrusted input configure a lower limit so that a
+declared length near `Integer.MAX_VALUE` is rejected with a `FieldReadException` before the
+buffer allocation instead of exhausting the heap:
+
+```java
+loader.setMaxFixedStringBytes(1 << 20);
+```
+
 Every nested-structure read (a nested field or a structure-typed container element) goes
 through `GenericLoader.enterNestedStructure(Class)` / `exitNestedStructure()`: the shared
 `nestingDepth` counter is incremented on enter and fails fast with
@@ -208,7 +222,13 @@ String reading lives in `GenericLoader.readString(Field f)`: both annotations ar
 one of three branches runs. With `StringTerminator` present the value is read by
 `readNullTerminatedString(t.value())`, which loops on `in.readUnsignedByte()` until the
 terminator byte and decodes the collected bytes as ISO-8859-1. Otherwise `ContainerSize` selects
-a fixed-size read: `new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1)`;
+a fixed-size read:
+`new String(readByteArray(checkedFixedStringLength(f, getContainerReadSpec(f).size())), StandardCharsets.ISO_8859_1)`;
+`checkedFixedStringLength(Field, long)` (issue 15) turns the resolved `long` size into the one
+checked `int` length used both for the buffer allocation and for the read: a size outside
+`0..Integer.MAX_VALUE` or above the configured `maxFixedStringBytes` maximum fails with a
+`FieldReadException` before anything is allocated, and `readByteArray(int)` reads the buffer with
+`DataInput.readFully`.
 `ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a string
 needs a terminator or a fixed size). With neither annotation the field defaults to a
 null-terminated string (`readNullTerminatedString((byte) 0)`); `getContainerReadSpec` is not called

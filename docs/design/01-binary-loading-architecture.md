@@ -103,6 +103,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
     CountingInputStream countingStream;
     protected final long[] readByteCount = {0};
     public static final int DEFAULT_MAX_NESTING_DEPTH = 256;
+    public static final int DEFAULT_MAX_FIXED_STRING_BYTES = Integer.MAX_VALUE;
+    protected int maxFixedStringBytes = DEFAULT_MAX_FIXED_STRING_BYTES;
     protected int maxNestingDepth = DEFAULT_MAX_NESTING_DEPTH;
     protected final int[] nestingDepth = {0};
     Map<String, Object> injectedVariable;
@@ -191,7 +193,16 @@ The local is deliberately not named `cs`: that name would shadow the `ClassSwitc
 With `StringTerminator` present the value is read until `t.value()` is seen by
 `readNullTerminatedString(byte terminator)` — a loop on `in.readUnsignedByte()` that decodes the
 bytes as ISO-8859-1. Otherwise `ContainerSize` selects a fixed-size read:
-`new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1)`;
+`new String(readByteArray(checkedFixedStringLength(f, getContainerReadSpec(f).size())), StandardCharsets.ISO_8859_1)`.
+The private `checkedFixedStringLength(Field f, long size)` guard (issue 15) converts the resolved
+`long` size into the one checked `int` length that drives both the buffer allocation and the read:
+a size outside `0..Integer.MAX_VALUE`, or above the `maxFixedStringBytes` limit configured with
+`setMaxFixedStringBytes(int)` (default `DEFAULT_MAX_FIXED_STRING_BYTES` = `Integer.MAX_VALUE`,
+lower it for untrusted input), fails with a `FieldReadException` before anything is allocated —
+previously the `long` size was narrowed to `int` only for the allocation, so a size of `2^32`
+allocated a zero-length buffer and then wrote into it (`ArrayIndexOutOfBoundsException`).
+`readByteArray(int)` allocates the buffer and fills it with `DataInput.readFully`, which raises
+an `EOFException` when the stream ends early.
 `ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a
 string value needs a terminator or a fixed size, issue 14). With neither
 annotation the field defaults to a null-terminated string, terminator `0`; `getContainerReadSpec`
