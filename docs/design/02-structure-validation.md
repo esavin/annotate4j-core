@@ -68,14 +68,12 @@ declared type of an ordinary field — and traverses the graph reachable from a 
 (field nested types, superclass links and `HasSubclass` subclasses), calling the visitor once
 per class node with a visited-set cycle guard.
 Only the `FieldOrder`-annotated fields of a node are unwrapped into the walk: they are the
-fields the loader reads and the dumper writes (`FieldsBuilder.buildFields`), so the declared
-type of any other field — a helper, static or transient field such as a `Logger`, a `Date`
-or a cache — is not part of the validated type graph. The walker used to descend into the
-type of every declared field, which dragged JDK classes into the checks and failed the
-validation of a structure carrying such a helper field with an
-`UnsupportedTypeException` naming a JDK internal member. The generic shape of a
-container-typed field is still resolved for every field (`nestedTypes`), so a raw or nested
-container generic keeps its `UnsupportedTypeException` wherever it is declared.
+fields the loader reads and the dumper writes (`FieldsBuilder.buildFields`), so every other
+field — a helper, static or transient field such as a `Logger`, a `Date` or a cache — is
+skipped entirely and is not part of the validated type graph. The walker used to descend
+into the type of every declared field, which dragged JDK classes into the checks and failed
+the validation of a structure carrying such a helper field with an
+`UnsupportedTypeException` naming a JDK internal member.
 **API / Interface:**
 ```java
     public enum EdgeKind {
@@ -247,7 +245,8 @@ does not pollute the next one.
 
 ### OrderedFieldValidator
 **File:** src/main/java/annotate4j/core/validation/OrderedFieldValidator.java
-**Purpose:** visitor over every `FieldOrder`-annotated field. The traversal is driven by the
+**Purpose:** visitor over every `FieldOrder`-annotated field; a field without the annotation
+is never read or written, so it is skipped and nothing about it is validated. The traversal is driven by the
 shared `TypeGraphWalker` (issue 19): nested structures are visited wherever they appear — as
 ordinary field types, as `List` elements, as `Map` keys/values, as array components and as
 `HasSubclass.getSubclasses()` — so the per-field accessor and container checks cover every
@@ -256,7 +255,7 @@ nested type escaped these checks). `List` is the only supported collection
 container, and only with the exact declared type `java.util.List` (issue 05 — the loader
 and the dumper dispatch containers on the exact `List`/`Map` classes, so a concrete
 subtype such as `ArrayList`, `LinkedList` or `HashMap` would be silently read/written as
-zero bytes): a field whose type is a `Collection` but not exactly `List`, or a `Map`
+zero bytes): an ordered field whose type is a `Collection` but not exactly `List`, or a `Map`
 subtype that is not exactly `Map`, is rejected with `UnsupportedTypeException`. Container
 type arguments are resolved by the walker through the shared
 `GenericTypeResolver` (issue 18) — a raw

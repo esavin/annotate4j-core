@@ -20,6 +20,10 @@ import java.util.logging.Logger;
  * <p>
  * Add your custom validators in <code>internalValidate</code> method.
  * <p>
+ * Only {@code FieldOrder}-annotated fields are visited: a field without the annotation
+ * takes no part in the binary layout and is never read or written, so its type is not
+ * validated at all.
+ * <p>
  * The type graph is traversed by the shared {@link TypeGraphWalker} (issue 19): nested
  * structures are visited wherever they appear — as ordinary field types, as {@code List}
  * elements, as {@code Map} keys/values, as array components and as {@code HasSubclass}
@@ -52,9 +56,13 @@ public class OrderedFieldValidator implements Validator {
                 Field[] fields = node.getDeclaredFields();
                 for (Field field : fields) {
                     FieldOrder order = AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class);
-                    if (order != null) {
-                        internalValidate(node, field);
+                    if (order == null) {
+                        // a field without @FieldOrder is never read or written, so nothing
+                        // about it is validated - its type is free, like the Object helper
+                        // of OrderedFieldValidatorTest
+                        continue;
                     }
+                    internalValidate(node, field);
                     Class<?> fieldType = field.getType();
                     if (Collection.class.isAssignableFrom(fieldType) && !List.class.equals(fieldType)) {
                         // List is the only supported collection container type, and only with the

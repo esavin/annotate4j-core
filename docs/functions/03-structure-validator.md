@@ -72,7 +72,8 @@ is reported as a `ValidationException` subtype from
   through the same shared `GenericTypeResolver` rules
   (issue 18), so an unresolvable container generic is rejected with
   `UnsupportedTypeException` instead of an unchecked `ClassCastException`.
-- `OrderedFieldValidator` — for every ordered field runs `SetterValidator` (skipped for
+- `OrderedFieldValidator` — for every ordered field (a field carrying `@FieldOrder`)
+  runs `SetterValidator` (skipped for
   `List`/`Map` container fields, issue 28), `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
   `HasSubclass.getSubclasses()`. The traversal is driven by the shared `TypeGraphWalker`
@@ -80,10 +81,14 @@ is reported as a `ValidationException` subtype from
   as `List` elements, as `Map` keys/values and as array components — so the accessor checks
   cover every type the loader can reach; before issue 19 only `List` was unwrapped and a
   missing getter/setter inside a `Map` key/value or array component type surfaced only at
-  read time. `List` is the only supported collection container, and
-  only with the exact declared type `java.util.List`: a field whose type is a `Collection`
-  but not exactly `List` (e.g. `Set`, `ArrayList`) or a `Map` subtype that is not exactly
-  `Map` (e.g. `HashMap`) fails with
+  read time. A field without `@FieldOrder` is not validated at all: it takes no part in the
+  binary layout, the loader and the dumper never read or write it, and neither its type nor
+  the generic shape of a container is checked — an `Object`, a `Collection`, a `Set`, a
+  `List<List<String>>` or a JDK type such as a `Logger` is a legal helper field.
+  `List` is the only supported collection container, and
+  only with the exact declared type `java.util.List`: an ordered field whose type is a
+  `Collection` but not exactly `List` (e.g. `Set`, `ArrayList`) or a `Map` subtype that is
+  not exactly `Map` (e.g. `HashMap`) fails with
   `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
   field's generic type through the shared `GenericTypeResolver` (issue 18), so a raw
   `List`, a nested generic such as `List<List<String>>`, a wildcard and a type variable
@@ -176,8 +181,8 @@ instantiates the per-field validators, which is the extension point for addition
 Both `OrderedFieldValidator` and `DuplicateFieldOrderIndexValidator` traverse the type graph
 through the shared `TypeGraphWalker` (issue 19): the walker unwraps every ordered field
 (carrying `@FieldOrder`) with `TypeGraphWalker.nestedTypes(Field)` (array component, `List`
-element, `Map` key and value, or the declared type), visits each reachable class once with a
-visited-set cycle guard, walks
+element, `Map` key and value, or the declared type) and skips every other field, visits each
+reachable class once with a visited-set cycle guard, walks
 the superclass chain before the node itself, and enumerates `HasSubclass` subclasses.
 `DuplicateFieldOrderIndexValidator` keys its `FieldOrder` index scopes by the visited node — a
 node starts with a copy of its superclass scope, so nested structures each get their own index

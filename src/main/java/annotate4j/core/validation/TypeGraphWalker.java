@@ -115,9 +115,8 @@ public final class TypeGraphWalker {
      *
      * <p>Only the {@code FieldOrder}-annotated fields of a node are unwrapped and walked:
      * they are the fields the loader reads and the dumper writes
-     * ({@code FieldsBuilder.buildFields}). The nested types of any other field (a helper,
-     * static or transient field) are resolved - so an unresolvable container generic is
-     * still rejected - but never walked into.
+     * ({@code FieldsBuilder.buildFields}). Any other field (a helper, static or transient
+     * field) is not part of the validated type graph and is skipped entirely.
      */
     public void walk(Class<?> root) throws ValidationException {
         walk(root, new HashSet<Class<?>>());
@@ -142,21 +141,18 @@ public final class TypeGraphWalker {
             return;
         }
         for (Field field : node.getDeclaredFields()) {
-            List<Node> nested = nestedTypes(field);
             if (AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class) == null) {
                 // a field without @FieldOrder is never read or written (the loader and the
-                // dumper build their field list from the annotated fields only), so its type
-                // is not part of the validated type graph and is not walked. Descending into
-                // it used to drag JDK classes into the checks - a helper field of type
-                // Logger, Date, Throwable or Boolean made the validation fail with an
-                // UnsupportedTypeException naming a JDK internal member, with an outcome
-                // that depended on the JDK version. The generic shape of the field is still
-                // resolved above, so a raw or nested container generic keeps its
-                // UnsupportedTypeException.
+                // dumper build their field list from the annotated fields only), so it is
+                // not part of the validated type graph at all: neither its type nor the
+                // generic shape of a container is checked. The same rule is applied by the
+                // visitor of OrderedFieldValidator, so any helper field - a Logger, a
+                // HashMap cache, a List<List<String>> matrix, ... - is legal as long as
+                // it carries no @FieldOrder
                 continue;
             }
-            for (Node n : nested) {
-                walk(n.getType(), visited);
+            for (Node nested : nestedTypes(field)) {
+                walk(nested.getType(), visited);
             }
         }
         walkSubclasses(node, visited);
