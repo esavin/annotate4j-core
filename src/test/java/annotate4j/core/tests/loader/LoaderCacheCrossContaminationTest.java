@@ -49,6 +49,84 @@ public class LoaderCacheCrossContaminationTest {
                 "the second subclass must be populated through its own setter");
     }
 
+    /**
+     * Issue 11: the setter cache is shared by every clone of one load tree (super.clone()
+     * keeps the map reference), but the setter is resolved against the runtime class of the
+     * instance being read. When one root structure contains nested fields of two sibling
+     * subclasses that both inherit the same field from a common parent, the loader of the
+     * second sibling must not receive the setter cached for the first one: that Method is
+     * not invocable on the second sibling's instance at all (a raw
+     * {@code IllegalArgumentException} escapes load() on the unfixed code).
+     */
+    @Test
+    public void testSiblingNestedStructuresInOneLoadTreeUseTheirOwnSetters() throws Exception {
+        // stream: two big-endian ints — the value of the SubA field, then of the SubB field
+        byte[] data = {0, 0, 0, 42, 0, 0, 0, 43};
+
+        RootWithSiblings root = new RootWithSiblings();
+        Object result = new InputStreamLoader(new ByteArrayInputStream(data), root).load();
+
+        RootWithSiblings loaded = (RootWithSiblings) result;
+        Assert.assertEquals(loaded.getA().getValue(), 42,
+                "the first sibling must receive the first value read from the stream");
+        Assert.assertEquals(loaded.getA().getSetterOwner(), "A",
+                "the first sibling must be populated through its own setter");
+        Assert.assertEquals(loaded.getB().getValue(), 43,
+                "the second sibling must receive the second value read from the stream, "
+                        + "not fail on a setter cached for the first sibling");
+        Assert.assertEquals(loaded.getB().getSetterOwner(), "B",
+                "the second sibling must be populated through its own setter");
+    }
+
+    /**
+     * Issue 11 for the string-read path: readString() has its own cache lookup, so the
+     * sibling contamination must be checked for a String field inherited from a common
+     * parent as well.
+     */
+    @Test
+    public void testSiblingNestedStringStructuresInOneLoadTreeUseTheirOwnSetters() throws Exception {
+        // stream: two null-terminated strings (the default string format)
+        byte[] data = {'x', 0, 'y', 0};
+
+        RootWithStringSiblings root = new RootWithStringSiblings();
+        Object result = new InputStreamLoader(new ByteArrayInputStream(data), root).load();
+
+        RootWithStringSiblings loaded = (RootWithStringSiblings) result;
+        Assert.assertEquals(loaded.getA().getName(), "x",
+                "the first sibling must receive the first string read from the stream");
+        Assert.assertEquals(loaded.getA().getSetterOwner(), "A",
+                "the first sibling must be populated through its own string setter");
+        Assert.assertEquals(loaded.getB().getName(), "y",
+                "the second sibling must receive the second string read from the stream, "
+                        + "not fail on a string setter cached for the first sibling");
+        Assert.assertEquals(loaded.getB().getSetterOwner(), "B",
+                "the second sibling must be populated through its own string setter");
+    }
+
+    /**
+     * Issue 11, cache-hit path: repeated nested structures of the SAME type inside one load
+     * tree must keep sharing the cached setter — the fix must not disable the cache, only
+     * stop handing one sibling's setter to another.
+     */
+    @Test
+    public void testRepeatedNestedStructuresOfSameTypeAreBothPopulated() throws Exception {
+        byte[] data = {0, 0, 0, 7, 0, 0, 0, 8};
+
+        RootWithSameTypeTwice root = new RootWithSameTypeTwice();
+        Object result = new InputStreamLoader(new ByteArrayInputStream(data), root).load();
+
+        RootWithSameTypeTwice loaded = (RootWithSameTypeTwice) result;
+        Assert.assertEquals(loaded.getFirst().getValue(), 7,
+                "the first element of the repeated type must receive the first value");
+        Assert.assertEquals(loaded.getFirst().getSetterOwner(), "A",
+                "the first element of the repeated type must use the type's own setter");
+        Assert.assertEquals(loaded.getSecond().getValue(), 8,
+                "the second element of the repeated type must receive the second value "
+                        + "(the cached setter is reused)");
+        Assert.assertEquals(loaded.getSecond().getSetterOwner(), "A",
+                "the second element of the repeated type must use the type's own setter");
+    }
+
     @Test
     public void testParallelLoadsOfDifferentStructuresCompleteWithCorrectResults() throws Exception {
         // best-effort thread-safety regression: two structures loaded concurrently in a loop
@@ -123,6 +201,126 @@ public class LoaderCacheCrossContaminationTest {
 
         public String getSetterOwner() {
             return setterOwner;
+        }
+    }
+
+    /**
+     * A root structure holding one nested field of each sibling subclass: reading it in one
+     * load exercises the shared setter cache of the whole clone tree (issue 11).
+     */
+    public static class RootWithSiblings {
+        @FieldOrder(index = 1)
+        private SubA a;
+        @FieldOrder(index = 2)
+        private SubB b;
+
+        public SubA getA() {
+            return a;
+        }
+
+        public void setA(SubA a) {
+            this.a = a;
+        }
+
+        public SubB getB() {
+            return b;
+        }
+
+        public void setB(SubB b) {
+            this.b = b;
+        }
+    }
+
+    /**
+     * A root structure holding two nested fields of the SAME sibling subclass: the second
+     * read must reuse the setter cached by the first (issue 11, cache-hit path).
+     */
+    public static class RootWithSameTypeTwice {
+        @FieldOrder(index = 1)
+        private SubA first;
+        @FieldOrder(index = 2)
+        private SubA second;
+
+        public SubA getFirst() {
+            return first;
+        }
+
+        public void setFirst(SubA first) {
+            this.first = first;
+        }
+
+        public SubA getSecond() {
+            return second;
+        }
+
+        public void setSecond(SubA second) {
+            this.second = second;
+        }
+    }
+
+    public static class StringParent {
+        @FieldOrder(index = 1)
+        private String name;
+
+        public String getName() {
+            return name;
+        }
+
+        protected void setName(String name) {
+            this.name = name;
+        }
+    }
+
+    public static class StringSubA extends StringParent {
+        private String setterOwner;
+
+        public void setName(String name) {
+            super.setName(name);
+            setterOwner = "A";
+        }
+
+        public String getSetterOwner() {
+            return setterOwner;
+        }
+    }
+
+    public static class StringSubB extends StringParent {
+        private String setterOwner;
+
+        public void setName(String name) {
+            super.setName(name);
+            setterOwner = "B";
+        }
+
+        public String getSetterOwner() {
+            return setterOwner;
+        }
+    }
+
+    /**
+     * String-field counterpart of {@link RootWithSiblings}: readString() has its own
+     * setter-cache lookup (issue 11).
+     */
+    public static class RootWithStringSiblings {
+        @FieldOrder(index = 1)
+        private StringSubA a;
+        @FieldOrder(index = 2)
+        private StringSubB b;
+
+        public StringSubA getA() {
+            return a;
+        }
+
+        public void setA(StringSubA a) {
+            this.a = a;
+        }
+
+        public StringSubB getB() {
+            return b;
+        }
+
+        public void setB(StringSubB b) {
+            this.b = b;
         }
     }
 
