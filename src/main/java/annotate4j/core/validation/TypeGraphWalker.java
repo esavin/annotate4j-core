@@ -1,6 +1,8 @@
 package annotate4j.core.validation;
 
 import annotate4j.core.HasSubclass;
+import annotate4j.core.bin.annotation.FieldOrder;
+import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.UnsupportedTypeException;
@@ -110,6 +112,12 @@ public final class TypeGraphWalker {
      * (unwrapping containers through {@link #nestedTypes(Field)}), the superclass chain
      * and the {@code HasSubclass} subclasses — calling the visitor once per class node.
      * A visited set guards against cycles and shared nested types.
+     *
+     * <p>Only the {@code FieldOrder}-annotated fields of a node are unwrapped and walked:
+     * they are the fields the loader reads and the dumper writes
+     * ({@code FieldsBuilder.buildFields}). The nested types of any other field (a helper,
+     * static or transient field) are resolved - so an unresolvable container generic is
+     * still rejected - but never walked into.
      */
     public void walk(Class<?> root) throws ValidationException {
         walk(root, new HashSet<Class<?>>());
@@ -134,8 +142,21 @@ public final class TypeGraphWalker {
             return;
         }
         for (Field field : node.getDeclaredFields()) {
-            for (Node nested : nestedTypes(field)) {
-                walk(nested.getType(), visited);
+            List<Node> nested = nestedTypes(field);
+            if (AnnotationHelper.getAnnotationOrNull(field, FieldOrder.class) == null) {
+                // a field without @FieldOrder is never read or written (the loader and the
+                // dumper build their field list from the annotated fields only), so its type
+                // is not part of the validated type graph and is not walked. Descending into
+                // it used to drag JDK classes into the checks - a helper field of type
+                // Logger, Date, Throwable or Boolean made the validation fail with an
+                // UnsupportedTypeException naming a JDK internal member, with an outcome
+                // that depended on the JDK version. The generic shape of the field is still
+                // resolved above, so a raw or nested container generic keeps its
+                // UnsupportedTypeException.
+                continue;
+            }
+            for (Node n : nested) {
+                walk(n.getType(), visited);
             }
         }
         walkSubclasses(node, visited);

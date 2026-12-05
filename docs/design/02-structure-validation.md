@@ -67,6 +67,15 @@ type of an array, the element type of a `List`, the key and value types of a `Ma
 declared type of an ordinary field — and traverses the graph reachable from a root class
 (field nested types, superclass links and `HasSubclass` subclasses), calling the visitor once
 per class node with a visited-set cycle guard.
+Only the `FieldOrder`-annotated fields of a node are unwrapped into the walk: they are the
+fields the loader reads and the dumper writes (`FieldsBuilder.buildFields`), so the declared
+type of any other field — a helper, static or transient field such as a `Logger`, a `Date`
+or a cache — is not part of the validated type graph. The walker used to descend into the
+type of every declared field, which dragged JDK classes into the checks and failed the
+validation of a structure carrying such a helper field with an
+`UnsupportedTypeException` naming a JDK internal member. The generic shape of a
+container-typed field is still resolved for every field (`nestedTypes`), so a raw or nested
+container generic keeps its `UnsupportedTypeException` wherever it is declared.
 **API / Interface:**
 ```java
     public enum EdgeKind {
@@ -385,5 +394,5 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 
 ---
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core, annotate4j.core.validation*

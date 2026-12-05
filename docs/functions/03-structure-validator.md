@@ -174,9 +174,10 @@ v.validate(clazz);
 `OrderedFieldValidator` is an explicit visitor: its `internalValidate(Class clazz, Field field)`
 instantiates the per-field validators, which is the extension point for additional field checks.
 Both `OrderedFieldValidator` and `DuplicateFieldOrderIndexValidator` traverse the type graph
-through the shared `TypeGraphWalker` (issue 19): the walker unwraps every field with
-`TypeGraphWalker.nestedTypes(Field)` (array component, `List` element, `Map` key and value,
-or the declared type), visits each reachable class once with a visited-set cycle guard, walks
+through the shared `TypeGraphWalker` (issue 19): the walker unwraps every ordered field
+(carrying `@FieldOrder`) with `TypeGraphWalker.nestedTypes(Field)` (array component, `List`
+element, `Map` key and value, or the declared type), visits each reachable class once with a
+visited-set cycle guard, walks
 the superclass chain before the node itself, and enumerates `HasSubclass` subclasses.
 `DuplicateFieldOrderIndexValidator` keys its `FieldOrder` index scopes by the visited node — a
 node starts with a copy of its superclass scope, so nested structures each get their own index
@@ -197,5 +198,5 @@ The TestNG test `ValidatorTest` reads every class in the `data` packages of
 declared on the sample class is the exception actually thrown.
 
 ---
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core, annotate4j.core.validation*
