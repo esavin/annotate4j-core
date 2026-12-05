@@ -3,15 +3,16 @@ package annotate4j.core.validation;
 import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
+import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.DuplicateFieldOrderIndexException;
+import annotate4j.core.validation.exceptions.UnsupportedTypeException;
 import annotate4j.core.validation.exceptions.ValidationException;
 import annotate4j.core.validation.exceptions.ValidationIllegalAccessException;
 import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.ParameterizedType;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -71,7 +72,17 @@ public class DuplicateFieldOrderIndexValidator implements Validator {
             }
             Class fieldType = field.getType();
             if (List.class.isAssignableFrom(fieldType)) {
-                fieldType = ((Class) ((ParameterizedType) field.getGenericType()).getActualTypeArguments()[0]);
+                // issue 18: the element type is resolved through the shared generic
+                // resolution rules — a raw, nested, wildcard or type-variable List
+                // yields null here and is rejected with UnsupportedTypeException
+                // instead of an unchecked ClassCastException on the blind
+                // ParameterizedType/Class casts
+                Class<?> elementType = GenericTypeResolver.resolveClassArgument(field, 0);
+                if (elementType == null) {
+                    throw new UnsupportedTypeException(clazz.getName(), field.getName(),
+                            field.getGenericType().getTypeName());
+                }
+                fieldType = elementType;
             }
             if (fieldType.isArray()) {
                 fieldType = fieldType.getComponentType();

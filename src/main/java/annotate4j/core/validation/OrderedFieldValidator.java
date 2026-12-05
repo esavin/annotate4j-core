@@ -3,6 +3,7 @@ package annotate4j.core.validation;
 import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
+import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.UnsupportedTypeException;
 import annotate4j.core.validation.exceptions.ValidationException;
@@ -11,8 +12,6 @@ import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -114,17 +113,16 @@ public class OrderedFieldValidator implements Validator {
     }
 
     private Class getListElementType(Class clazz, Field field) throws UnsupportedTypeException {
-        Type genericType = field.getGenericType();
-        if (!(genericType instanceof ParameterizedType)) {
-            // raw List without a generic parameter
-            throw new UnsupportedTypeException(clazz.getName(), field.getName(), field.getType().getName());
+        // the shared generic resolution rules (issue 18): only a direct class element
+        // type is supported — a raw List, a nested generic such as List<List<String>>,
+        // a wildcard such as List<? extends Number> and a type variable such as List<T>
+        // all resolve to null and are rejected here
+        Class<?> elementType = GenericTypeResolver.resolveClassArgument(field, 0);
+        if (elementType == null) {
+            throw new UnsupportedTypeException(clazz.getName(), field.getName(),
+                    field.getGenericType().getTypeName());
         }
-        Type elementType = ((ParameterizedType) genericType).getActualTypeArguments()[0];
-        if (!(elementType instanceof Class)) {
-            // nested generics such as List<List<String>> are not supported
-            throw new UnsupportedTypeException(clazz.getName(), field.getName(), elementType.toString());
-        }
-        return (Class) elementType;
+        return elementType;
     }
 
     private void internalValidate(Class clazz, Field field) throws ValidationException {

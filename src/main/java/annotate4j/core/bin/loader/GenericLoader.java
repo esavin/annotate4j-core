@@ -10,6 +10,7 @@ import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ClassSwitcher;
 import annotate4j.core.bin.utils.ClassSwitcherImpl;
 import annotate4j.core.bin.utils.ContainerSizeHelper;
+import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
 import java.io.ByteArrayOutputStream;
@@ -793,9 +794,15 @@ public abstract class GenericLoader implements Loader, Cloneable {
 
     protected boolean readMap(Field f) throws FieldReadException {
 
-        Type t = f.getGenericType();
-        Class keyClass = ((Class) ((ParameterizedType) t).getActualTypeArguments()[0]);
-        Class valueClass = ((Class) ((ParameterizedType) t).getActualTypeArguments()[1]);
+        // issue 18: the key and value types are resolved through the same shared generic
+        // resolution rules as in the validators — a raw, nested, wildcard or
+        // type-variable Map generic yields null and fails with a managed
+        // FieldReadException instead of an unchecked ClassCastException
+        Class<?> keyClass = GenericTypeResolver.resolveClassArgument(f, 0);
+        Class<?> valueClass = GenericTypeResolver.resolveClassArgument(f, 1);
+        if (keyClass == null || valueClass == null) {
+            throw unsupportedContainerTypeException(f);
+        }
         ContainerReadSpec spec = getContainerReadSpec(f);
         boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
         Map map = null;
@@ -862,8 +869,14 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     protected boolean readList(Field f) throws FieldReadException {
-        Type t = f.getGenericType();
-        Class clazz = ((Class) ((ParameterizedType) t).getActualTypeArguments()[0]);
+        // issue 18: the element type is resolved through the same shared generic
+        // resolution rules as in the validators — a raw, nested, wildcard or
+        // type-variable List generic yields null and fails with a managed
+        // FieldReadException instead of an unchecked ClassCastException
+        Class<?> clazz = GenericTypeResolver.resolveClassArgument(f, 0);
+        if (clazz == null) {
+            throw unsupportedContainerTypeException(f);
+        }
         ContainerReadSpec spec = getContainerReadSpec(f);
         boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
         List list = null;
@@ -920,6 +933,20 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
         return true;
 
+    }
+
+    /**
+     * Builds the failure for a container field whose generic type can not be resolved to
+     * direct class arguments by {@link GenericTypeResolver} (issue 18): raw containers,
+     * nested generics, wildcards and type variables are not readable.
+     */
+    private FieldReadException unsupportedContainerTypeException(Field f) {
+        return new FieldReadException("Unsupported container type "
+                + f.getGenericType().getTypeName() + " of field " + f.getName() + " in class "
+                + instance.getClass().getName() + ": only container types with direct class"
+                + " type arguments (e.g. List<String>, Map<String, Integer>) are supported;"
+                + " raw containers, nested generics, wildcards and type variables can not"
+                + " be read");
     }
 
     /**

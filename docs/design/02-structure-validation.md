@@ -73,8 +73,11 @@ without ever consuming a terminating empty container, so it is rejected with
 `MandatoryRecursionException` carrying the cycle path (`describeCycle`, e.g. `A -> B -> A`).
 A cycle that crosses at least one container edge is allowed — an empty container is the base
 case that terminates the recursion at load time.
-For a `List` field the element type is extracted from the `ParameterizedType`, for a `Map` field
-both key and value types are extracted and each is checked by
+For a `List` field the element type is resolved through the shared `GenericTypeResolver`
+(issue 18 — only a direct class type argument resolves; a raw, nested, wildcard or
+type-variable generic yields `null` and is rejected with `UnsupportedTypeException` naming
+the class, the field and the actual unsupported `Type`), for a `Map` field
+both key and value types are resolved the same way and each is checked by
 `validateContainerEntryType(Class clazz, Field field, Class entryType)` (a supported type passes,
 anything else is validated recursively), for an array the
 component type; anything else is validated recursively. The container branches match the
@@ -116,8 +119,10 @@ subtype such as `ArrayList`, `LinkedList` or `HashMap` would be silently read/wr
 zero bytes): a field whose type is a `Collection` but not exactly `List`, or a `Map`
 subtype that is not exactly `Map`, is rejected with `UnsupportedTypeException`, and the
 element type of a `List` field is resolved from the
-field's `ParameterizedType` by `getListElementType(Class clazz, Field field)` — a raw
-`List` or a nested generic such as `List<List<String>>` is rejected with
+field's generic type by `getListElementType(Class clazz, Field field)` through the shared
+`GenericTypeResolver` (issue 18) — a raw
+`List`, a nested generic such as `List<List<String>>`, a wildcard and a type variable are
+rejected with
 `UnsupportedTypeException` instead of being parsed out of the generic type string.
 **API / Interface:**
 ```java
@@ -217,6 +222,7 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/validation/exceptions/ValidationInstantiationException.java - instantiation failure
 - src/main/java/annotate4j/core/validation/exceptions/ValidationIllegalAccessException.java - access failure
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - field enumeration used by the validators
+- src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 

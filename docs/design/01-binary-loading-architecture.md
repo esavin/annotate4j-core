@@ -187,7 +187,12 @@ discarded byte is counted into `readByteCount`, preserving the issue-01 zero-pro
 
 `readContainer(Field f)` dispatches on the field type: `java.util.List` → `readList`, array →
 `readArray`, `String.class` → `readString`, `java.util.Map` → `readMap`; anything else returns
-`false` so the caller falls through to `readClassInstance`. `readString` supports three encodings,
+`false` so the caller falls through to `readClassInstance`. `readList` and `readMap` resolve
+the element/key/value types of the field's generic type through the shared
+`GenericTypeResolver` rules (issue 18, the same rules the validators apply): only a direct
+class type argument is readable, so a raw container, a nested generic, a wildcard or a type
+variable fails with a `FieldReadException` naming the class, the field and the actual
+unsupported `Type` — never with an unchecked `ClassCastException`. `readString` supports three encodings,
 selected with two `AnnotationHelper.getAnnotationOrNull` lookups:
 ```java
 StringTerminator t = AnnotationHelper.getAnnotationOrNull(f, StringTerminator.class);
@@ -216,8 +221,13 @@ When both annotations are present the terminator branch wins. The terminated bra
 `EOFException` in `FieldReadException`; the fixed-size branch propagates the raw `IOException`
 from `readByteArray`.
 
-`readMap(Field f)` treats a `Map` field like a list of pairs. It takes both generic parameters as
-key and value class, obtains the target map from the getter (an existing `Map` is filled in place),
+`readMap(Field f)` treats a `Map` field like a list of pairs. It resolves both generic
+parameters as
+key and value class through the shared `GenericTypeResolver` rules (issue 18 — only a
+direct class type argument resolves; a raw, nested, wildcard or type-variable generic
+fails with a `FieldReadException` naming the class, the field and the actual unsupported
+`Type` instead of an unchecked `ClassCastException`), obtains the target map from the
+getter (an existing `Map` is filled in place),
 otherwise allocates `new HashMap()` and stores it with a setter resolved as
 `ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` — the setter is looked
 up by the field's declared type. Pairs are read with
@@ -548,6 +558,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup
 - src/main/java/annotate4j/core/bin/utils/AnnotationHelper.java - annotation lookup on fields
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter/setter naming
+- src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
 - src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
 - src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations

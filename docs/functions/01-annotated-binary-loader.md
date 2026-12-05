@@ -130,6 +130,7 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - builds the ordered field array
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
 - src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the dumper and the validator (issue 16)
+- src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - generic container type argument resolution rules shared with the validators (issue 18)
 - src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
 - src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations
 - src/main/java/annotate4j/core/bin/annotation/StringTerminator.java - terminator byte for `String` fields
@@ -202,8 +203,11 @@ with `FieldReadException("Can not invoke setter for field " + f.getName() + ": m
 instead of at lookup time; a public JavaBean setter is still mandatory for the value to be stored.
 In `GenericLoader.readContainer` `java.util.List`, arrays, `String.class` and `java.util.Map` are
 recognised; `readList` takes the element type from the field's generic parameter and
-`readMap(Field f)` takes both the key and the value type
-(`((Class) ((ParameterizedType) t).getActualTypeArguments()[0]` / `[1]`).
+`readMap(Field f)` takes both the key and the value type, all resolved through the shared
+`GenericTypeResolver` rules (issue 18): only a direct class type argument is readable, so a
+raw container, a nested generic, a wildcard or a type variable fails with a
+`FieldReadException` naming the class, the field and the actual unsupported `Type` — never
+with an unchecked `ClassCastException`.
 
 `GenericLoader.readMap(Field f)` mirrors `readList`: it obtains the existing map through
 `ReflectionHelper.getGetter(instance.getClass(), f.getName())`, otherwise creates a `new HashMap()`

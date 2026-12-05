@@ -3,12 +3,12 @@ package annotate4j.core.validation;
 import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
+import annotate4j.core.bin.utils.GenericTypeResolver;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.ParameterizedType;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -147,16 +147,31 @@ public class SupportedTypeValidator implements Validator {
                     throw new UnsupportedTypeException(clazz.getName(), field.getName(), fieldType.getName());
                 }
                 if (List.class.equals(fieldType)) {
-                    fieldType = ((Class) ((ParameterizedType) field.getGenericType()).getActualTypeArguments()[0]);
+                    // issue 18: the element type is resolved through the shared generic
+                    // resolution rules — a raw, nested, wildcard or type-variable List
+                    // yields null here and is rejected with UnsupportedTypeException
+                    // instead of an unchecked ClassCastException
+                    Class<?> elementType = GenericTypeResolver.resolveClassArgument(field, 0);
+                    if (elementType == null) {
+                        throw new UnsupportedTypeException(clazz.getName(), field.getName(),
+                                field.getGenericType().getTypeName());
+                    }
+                    fieldType = elementType;
                     if (supportedClasses.contains(fieldType)) {
                         continue;
                     }
                     containerElement = true;
                 }
                 if (Map.class.equals(fieldType)) {
-                    ParameterizedType mapType = (ParameterizedType) field.getGenericType();
-                    validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[0]);
-                    validateContainerEntryType(clazz, field, (Class) mapType.getActualTypeArguments()[1]);
+                    // issue 18: same shared resolution rules for the key and the value
+                    Class<?> keyType = GenericTypeResolver.resolveClassArgument(field, 0);
+                    Class<?> valueType = GenericTypeResolver.resolveClassArgument(field, 1);
+                    if (keyType == null || valueType == null) {
+                        throw new UnsupportedTypeException(clazz.getName(), field.getName(),
+                                field.getGenericType().getTypeName());
+                    }
+                    validateContainerEntryType(clazz, field, keyType);
+                    validateContainerEntryType(clazz, field, valueType);
                     continue;
                 }
                 if (fieldType.isArray()) {

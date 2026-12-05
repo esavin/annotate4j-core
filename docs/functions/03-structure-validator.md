@@ -23,7 +23,12 @@ is reported as a `ValidationException` subtype from
   `HashMap` or a user subtype) is rejected with `UnsupportedTypeException` naming the
   declaring class, the field and the type, because the loader and the dumper dispatch
   containers on the exact `List`/`Map` classes and would silently read/write such a
-  field as zero bytes.
+  field as zero bytes. The type arguments of a container field are resolved through the
+  shared `GenericTypeResolver` rules (issue 18): only a direct class type argument is
+  supported, so a raw `List`/`Map`, a nested generic such as `List<List<String>>`, a
+  wildcard such as `List<? extends Number>` and a type variable such as `List<T>` are
+  rejected with `UnsupportedTypeException` naming the declaring class, the field and the
+  actual unsupported `Type` — never with an unchecked `ClassCastException`.
   A type graph cycle made only of mandatory edges — nested-structure fields, which are read
   unconditionally (there is no presence marker for nullable links), and superclass links —
   has no base case, so loading such a structure would never terminate: it is rejected with
@@ -31,7 +36,10 @@ is reported as a `ValidationException` subtype from
   container edge (a `List`/`Map`/array element type) is allowed: an empty container is a
   valid base case.
 - `DuplicateFieldOrderIndexValidator` — rejects two fields of the same hierarchy sharing a
-  `FieldOrder.index()` (`DuplicateFieldOrderIndexException`).
+  `FieldOrder.index()` (`DuplicateFieldOrderIndexException`); the `List` element type of a
+  traversed field is resolved through the same shared `GenericTypeResolver` rules
+  (issue 18), so an unresolvable container generic is rejected with
+  `UnsupportedTypeException` instead of an unchecked `ClassCastException`.
 - `OrderedFieldValidator` — for every ordered field runs `SetterValidator`, `GetterValidator`
   and `ContainerValidator`, and follows nested field types plus every class returned by
   `HasSubclass.getSubclasses()`. `List` is the only supported collection container, and
@@ -39,8 +47,9 @@ is reported as a `ValidationException` subtype from
   but not exactly `List` (e.g. `Set`, `ArrayList`) or a `Map` subtype that is not exactly
   `Map` (e.g. `HashMap`) fails with
   `UnsupportedTypeException`, and the element type of a `List` field is resolved from the
-  field's `ParameterizedType`, so a raw `List` or a nested generic such as
-  `List<List<String>>` is rejected with `UnsupportedTypeException` as well.
+  field's generic type through the shared `GenericTypeResolver` (issue 18), so a raw
+  `List`, a nested generic such as `List<List<String>>`, a wildcard and a type variable
+  are all rejected with `UnsupportedTypeException` as well.
 - `SetterValidator` / `GetterValidator` — require a public `setXxx`/`getXxx` whose type matches
   the field (`SetterNotFoundException`, `GetterNotFoundException`).
 - `ContainerValidator` — checks `ContainerSize` metadata:
@@ -83,6 +92,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - per-field visiting
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size checks
 - src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the dumper (issue 16)
+- src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - generic container type argument resolution rules shared with the loader (issue 18)
 - src/main/java/annotate4j/core/validation/SetterValidator.java - setter checks
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter checks
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract base holding the field
@@ -91,6 +101,7 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
 - src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
 - src/test/java/annotate4j/core/tests/validation/ConcreteCollectionTypeValidationTest.java - TestNG test: concrete container subtypes (`ArrayList`, `LinkedList`, `HashMap`, user subtypes) are rejected, exact `List`/`Map` stay accepted (issue 05)
+- src/test/java/annotate4j/core/tests/validation/GenericTypeResolutionValidationTest.java - TestNG test: raw/nested/wildcard/type-variable container generics are rejected with `UnsupportedTypeException` through `ValidatorImpl` (issue 18)
 - src/test/java/annotate4j/core/tests/validation/ContainerSizeDeclarationValidationTest.java - TestNG test: the `@ContainerSize` declaration rules — zero is a valid fixed size, values below -1, fixed+counter combinations and a misplaced corrector are rejected (issue 16)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
