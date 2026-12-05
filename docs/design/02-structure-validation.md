@@ -100,7 +100,8 @@ implementation, reporting a missing/inaccessible/throwing no-arg constructor as
 **Purpose:** guarantee that every ordered field of the hierarchy (and of every inheritor) is a
 type the engine can read.
 **API / Interface:** the base set of supported simple types lives in a static set
-`SUPPORTED_SIMPLE_TYPES`, filled once and copied into per-instance state on construction:
+`SUPPORTED_SIMPLE_TYPES`, filled once and copied into the per-call traversal state on
+every `validate()` call:
 ```java
     private static final Set<Class> SUPPORTED_SIMPLE_TYPES = new HashSet<Class>();
 
@@ -121,11 +122,6 @@ type the engine can read.
     }
 ```
 ```java
-    private final Set<Class> processedClasses = new HashSet<Class>();
-    private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
-    private final Set<Class> inProgressClasses = new HashSet<Class>();
-    private final List<Class> validationPath = new ArrayList<Class>();
-    private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
     private final boolean checkNoArgConstructors;
 
     public SupportedTypeValidator() {
@@ -135,10 +131,30 @@ type the engine can read.
     public SupportedTypeValidator(boolean checkNoArgConstructors) {
         this.checkNoArgConstructors = checkNoArgConstructors;
     }
+
+    @Override
+    public void validate(Class clazz) throws ValidationException {
+        // the public top-level entry point: every call gets a fresh traversal state
+        new ValidationRun().validate(clazz, false);
+    }
 ```
-All validation state is per instance (`ValidatorImpl` creates a new `SupportedTypeValidator`
-per `validate()` call), so nothing is shared between validations or retained by the JVM. A
-class is added to `processedClasses` only after a successful validation, and
+```java
+    private class ValidationRun {
+
+        private final Set<Class> processedClasses = new HashSet<Class>();
+        private final Set<Class> supportedClasses = new HashSet<Class>(SUPPORTED_SIMPLE_TYPES);
+        private final Set<Class> inProgressClasses = new HashSet<Class>();
+        private final List<Class> validationPath = new ArrayList<Class>();
+        private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
+```
+All mutable validation state lives in a fresh `ValidationRun` created by every top-level
+`validate()` call (issue 24), so the instance holds only the `checkNoArgConstructors`
+configuration and can be reused — sequentially or in parallel — without leaking results
+between validations or retaining them in the JVM. A class is added to `processedClasses`
+only after a successful validation, and to `supportedClasses` only after the whole class —
+fields, superclass chain and the `HasSubclass` switch checks — validated successfully
+(before issue 24 the class was added to `supportedClasses` before the switch checks
+completed, so a retry after a failure skipped them and passed);
 `inProgressClasses` (add on enter, remove in `finally`) detects cycles in the type graph.
 When a cycle is detected, the parallel stacks `validationPath` / `mandatoryEdgePath` decide
 what it means (issue 02): every path entry records whether the class was entered through a
@@ -298,8 +314,9 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Visitor + composite** — `ValidatorImpl` chains independent validators, while
   `OrderedFieldValidator.internalValidate` composes field-level validators, so both new
   whole-hierarchy checks and new per-field checks can be added without touching the others.
-- **Memoisation for cyclic/large hierarchies** — per-instance `processedClasses` /
-  `supportedClasses` sets in `SupportedTypeValidator` (a class is memoised only after a
+- **Memoisation for cyclic/large hierarchies** — per-call `processedClasses` /
+  `supportedClasses` sets in `SupportedTypeValidator`'s `ValidationRun` (a fresh run per
+  top-level `validate()` call, issue 24; a class is memoised only after a
   successful validation, so a failed validation fails again on retry) with a separate
   `inProgressClasses` set detecting cycles in the type graph. The other traversals are
   driven by the shared `TypeGraphWalker` (issue 19), whose visited set guards against

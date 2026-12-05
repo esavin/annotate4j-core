@@ -113,10 +113,14 @@ is reported as a `ValidationException` subtype from
   cover inheritor classes that cannot be instantiated or are not instances of the switched
   class, plus — for load validation (issue 21) — nested types the loader can not
   instantiate (no no-arg constructor, an abstract class, a non-public constructor or class).
-- Results for successfully validated classes are memoised in per-instance sets
-  (`processedClasses`, `supportedClasses` in `SupportedTypeValidator`), so a large hierarchy
-  is walked once per `validate()` call; a failed validation is not memoised and fails again
-  on retry.
+- Results for successfully validated classes are memoised in per-call sets
+  (`processedClasses`, `supportedClasses` in `SupportedTypeValidator`'s `ValidationRun`),
+  so a large hierarchy is walked once per `validate()` call; a failed validation is not
+  memoised and fails again on retry. All mutable traversal state is created fresh by every
+  top-level `validate()` call (issue 24), so the public validator implementations —
+  `SupportedTypeValidator`, `DuplicateFieldOrderIndexValidator`, `OrderedFieldValidator` —
+  are safely reusable, sequentially and in parallel, and a failed validation never
+  pollutes a later call on the same instance.
 
 ## Related Documentation
 
