@@ -62,7 +62,8 @@ Java packages (all under the `annotate4j.core` root package):
 - `annotate4j.core.bin.dump.OutputStreamBuilder(OutputStream out)` followed by `dump(Object obj)`
   — write an annotated object graph back to a stream.
 - `annotate4j.core.validation.ValidatorImpl.validate(Class clazz)` — validate an annotated
-  structure class.
+  structure class (`validateForLoad` / `validateForDump` split the load-only no-arg
+  constructor check, issue 21).
 
 ## Function Documentation
 
@@ -99,5 +100,5 @@ In short:
 > `4a4ea10626f2` ("fix import in test") and verified against the tree at that commit on
 > 2026-12-04; since then it is maintained manually together with the code.
 
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-05*
 *Areas: annotate4j-core*

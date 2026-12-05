@@ -11,17 +11,46 @@ over field types and `HasSubclass` subclasses, and reports every problem as a su
 
 ### Validator contract and composite
 **File:** src/main/java/annotate4j/core/validation/Validator.java, src/main/java/annotate4j/core/validation/ValidatorImpl.java
-**Purpose:** single method contract and the default chain of validators.
+**Purpose:** single method contract and the default chain of validators. The contract is
+split into load and dump validation (issue 21): the loader instantiates every nested type,
+the dumper never does, so the no-arg constructor check is a load-only requirement. The
+interface provides `validateForLoad` / `validateForDump` as default methods delegating to
+`validate`, keeping third-party `Validator` implementations source-compatible.
 **API / Interface:**
 ```java
 public interface Validator {
+
     public void validate(Class clazz) throws ValidationException;
+
+    default void validateForLoad(Class clazz) throws ValidationException {
+        validate(clazz);
+    }
+
+    default void validateForDump(Class clazz) throws ValidationException {
+        validate(clazz);
+    }
+
 }
 ```
 ```java
     @Override
     public void validate(Class clazz) throws ValidationException {
-        new SupportedTypeValidator().validate(clazz);
+        // validate() keeps the strictest, load-oriented contract (issue 21)
+        validateForLoad(clazz);
+    }
+
+    @Override
+    public void validateForLoad(Class clazz) throws ValidationException {
+        new SupportedTypeValidator(true).validate(clazz);
+        new DuplicateFieldOrderIndexValidator().validate(clazz);
+        new OrderedFieldValidator().validate(clazz);
+    }
+
+    @Override
+    public void validateForDump(Class clazz) throws ValidationException {
+        // the dumper writes from an existing instance and never instantiates nested
+        // types, so the no-arg constructor check (issue 21) does not apply
+        new SupportedTypeValidator(false).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
     }
@@ -97,6 +126,15 @@ type the engine can read.
     private final Set<Class> inProgressClasses = new HashSet<Class>();
     private final List<Class> validationPath = new ArrayList<Class>();
     private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
+    private final boolean checkNoArgConstructors;
+
+    public SupportedTypeValidator() {
+        this(true);
+    }
+
+    public SupportedTypeValidator(boolean checkNoArgConstructors) {
+        this.checkNoArgConstructors = checkNoArgConstructors;
+    }
 ```
 All validation state is per instance (`ValidatorImpl` creates a new `SupportedTypeValidator`
 per `validate()` call), so nothing is shared between validations or retained by the JVM. A
@@ -136,6 +174,23 @@ with `UnsupportedTypeException` naming the declaring class, the field and the ty
 implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each class from
 `getSubclasses()` is instantiated and checked with
 `clazz.isInstance(obj)`, failing with `InheritanceException` if it is not in the hierarchy.
+When `checkNoArgConstructors` is set (load validation, issue 21), every resolved nested
+type that passes the structure recursion — a nested structure field, a `List`/`Map` entry,
+an array component — is additionally checked by `checkNoArgConstructor`: the loader creates
+every nested object through `getDeclaredConstructor().newInstance()`
+(`GenericLoader.readNestedClassInstance`, invoked without `setAccessible`), so the nested
+type must be a concrete public class with a public no-arg constructor. A missing no-arg
+constructor or an abstract class raises `ValidationInstantiationException` (the loader
+would fail with `NoSuchMethodException` / `InstantiationException`); a non-public
+constructor or class raises `ValidationIllegalAccessException` (the loader would fail with
+`IllegalAccessException`) — both naming the class before any reading starts. The check runs
+after the structure recursion, so unsupported types (a `Float` field, a `Collection`-typed
+field, an interface) keep their `UnsupportedTypeException` contract, and it also runs for a
+nested type already memoised in `supportedClasses`, because a class may have been validated
+through a superclass link, which the loader never instantiates. A constructor that itself
+throws can not be detected statically and stays a load-time `FieldReadException` with the
+`InvocationTargetException` cause. Dump validation (`Validator.validateForDump`) clears the
+flag: the dumper writes from an existing instance and never instantiates nested types.
 
 ### DuplicateFieldOrderIndexValidator
 **File:** src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java
@@ -266,6 +321,15 @@ This method is documented in the class Javadoc as the extension point for custom
 - **Reflection-only, instantiate-to-inspect** — `HasSubclass` implementations are instantiated
   to enumerate alternates, which is why validation requires accessible no-argument constructors
   (`ValidationInstantiationException`, `ValidationIllegalAccessException` otherwise).
+- **Load/dump validation split (issue 21)** — before issue 21 only `HasSubclass`
+  implementations and their alternates were checked for an accessible no-arg constructor, so
+  an ordinary nested class with an arg-only or private constructor passed validation and
+  failed at load time inside `GenericLoader`. Load validation (`Validator.validateForLoad`,
+  and `ValidatorImpl.validate`, which keeps the strictest contract) now statically checks
+  every nested type the loader would instantiate; dump validation
+  (`Validator.validateForDump`) skips the check because the dumper never instantiates nested
+  types. The split is expressed as default methods on `Validator`, so third-party validator
+  implementations stay source-compatible.
 
 ## Source Files
 
@@ -288,6 +352,7 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test
 - src/test/java/annotate4j/core/tests/validation/NestedContainerTraversalValidationTest.java - TestNG test: nested `Map`/array types are traversed by every validator (issue 19)
+- src/test/java/annotate4j/core/tests/validation/NestedConstructorValidationTest.java - TestNG test: nested types without an accessible no-arg constructor are rejected before load; dump validation skips the check (issue 21)
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 
 ---

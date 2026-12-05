@@ -6,8 +6,10 @@ import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -56,6 +58,23 @@ public class SupportedTypeValidator implements Validator {
      */
     private final List<Class> validationPath = new ArrayList<Class>();
     private final List<Boolean> mandatoryEdgePath = new ArrayList<Boolean>();
+    /**
+     * Whether to check that every nested type the loader would instantiate — a nested
+     * structure field, a {@code List}/{@code Map} entry, an array component — is a
+     * concrete class with an accessible no-arg constructor (issue 21). Load validation
+     * requires the check ({@link Validator#validateForLoad(Class)}); dump-only
+     * validation ({@link Validator#validateForDump(Class)}) skips it, because the dumper
+     * writes from an existing instance and never instantiates nested types.
+     */
+    private final boolean checkNoArgConstructors;
+
+    public SupportedTypeValidator() {
+        this(true);
+    }
+
+    public SupportedTypeValidator(boolean checkNoArgConstructors) {
+        this.checkNoArgConstructors = checkNoArgConstructors;
+    }
 
 
     @Override
@@ -162,6 +181,11 @@ public class SupportedTypeValidator implements Validator {
                                 nestedType.getTypeName());
                     }
                     if (supportedClasses.contains(nestedType)) {
+                        // already validated as a structure; a class may have been
+                        // validated through a superclass link, which the loader never
+                        // instantiates, so the issue-21 check still applies when the
+                        // same class appears as a nested type
+                        checkNestedInstantiable(nestedType);
                         continue;
                     }
                     // A container element (List/Map/array) is read only when the container
@@ -174,6 +198,12 @@ public class SupportedTypeValidator implements Validator {
                             log.fine("processing class: " + clazz.getName() + ", fieldType: " + nestedType.getName() + ", field: " + field.getName());
                         }
                         validate(nestedType, !containerElement);
+                        // issue 21: the type is a valid structure; now verify the loader
+                        // can actually instantiate it. The check runs after the structure
+                        // validation so that unsupported types (a Float field, a
+                        // Collection-typed field, an interface) keep their pre-issue-21
+                        // UnsupportedTypeException contract.
+                        checkNestedInstantiable(nestedType);
                     } catch (UnsupportedTypeException ute) {
                         if (ute.getTypeName() == null && ute.getFieldName() == null) {
                             throw new UnsupportedTypeException(clazz.getName(), field.getName(), ute.getClassName());
@@ -244,6 +274,60 @@ public class SupportedTypeValidator implements Validator {
             }
         }
 
+    }
+
+    /**
+     * Applies the issue-21 no-arg constructor check to a nested type, unless the check
+     * is disabled (dump-only validation, see {@link Validator#validateForDump(Class)})
+     * or the type is a supported simple type, which the loader reads from the stream
+     * instead of instantiating.
+     */
+    private void checkNestedInstantiable(Class<?> nestedType) throws ValidationException {
+        if (!checkNoArgConstructors || SUPPORTED_SIMPLE_TYPES.contains(nestedType)) {
+            return;
+        }
+        checkNoArgConstructor(nestedType);
+    }
+
+    /**
+     * Issue 21: the loader creates every nested object — a nested structure field, a
+     * {@code List}/{@code Map} entry, an array component — through
+     * {@code getDeclaredConstructor().newInstance()} ({@code GenericLoader.readNestedClassInstance},
+     * {@code GenericLoader.readContainerEntry}), invoked from the loader's package
+     * without {@code setAccessible}. A nested type must therefore be a concrete public
+     * class with a public no-arg constructor. A missing no-arg constructor or an
+     * abstract class is reported as {@code ValidationInstantiationException} (the loader
+     * would fail with {@code NoSuchMethodException} or {@code InstantiationException});
+     * a non-public constructor or class is reported as
+     * {@code ValidationIllegalAccessException} (the loader would fail with
+     * {@code IllegalAccessException}) — both naming the class, before any reading
+     * starts. An interface keeps its pre-issue-21 rejection as
+     * {@code UnsupportedTypeException} from the supported-type recursion. A constructor
+     * that itself throws can not be detected statically and stays a load-time
+     * {@code FieldReadException} with the {@code InvocationTargetException} cause.
+     */
+    private static void checkNoArgConstructor(Class<?> nestedType) throws ValidationException {
+        if (nestedType.isPrimitive() || nestedType.isInterface()) {
+            // primitives have no constructors (and report public|abstract|final
+            // modifiers), and interfaces keep their pre-issue-21 UnsupportedTypeException
+            // rejection from the supported-type recursion — neither reaches this check
+            // in practice; guard anyway
+            return;
+        }
+        if (Modifier.isAbstract(nestedType.getModifiers())) {
+            throw new ValidationInstantiationException(nestedType,
+                    new InstantiationException("abstract classes and interfaces can not be instantiated"));
+        }
+        Constructor<?> constructor;
+        try {
+            constructor = nestedType.getDeclaredConstructor();
+        } catch (NoSuchMethodException e) {
+            throw new ValidationInstantiationException(nestedType, e);
+        }
+        if (!Modifier.isPublic(constructor.getModifiers()) || !Modifier.isPublic(nestedType.getModifiers())) {
+            throw new ValidationIllegalAccessException(nestedType, new IllegalAccessException(
+                    "the no-arg constructor and its declaring class must be public"));
+        }
     }
 
     /**

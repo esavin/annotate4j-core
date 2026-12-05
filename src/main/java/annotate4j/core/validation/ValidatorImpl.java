@@ -9,7 +9,22 @@ public class ValidatorImpl implements Validator {
 
     @Override
     public void validate(Class clazz) throws ValidationException {
-        new SupportedTypeValidator().validate(clazz);
+        // validate() keeps the strictest, load-oriented contract (issue 21)
+        validateForLoad(clazz);
+    }
+
+    @Override
+    public void validateForLoad(Class clazz) throws ValidationException {
+        new SupportedTypeValidator(true).validate(clazz);
+        new DuplicateFieldOrderIndexValidator().validate(clazz);
+        new OrderedFieldValidator().validate(clazz);
+    }
+
+    @Override
+    public void validateForDump(Class clazz) throws ValidationException {
+        // the dumper writes from an existing instance and never instantiates nested
+        // types, so the no-arg constructor check (issue 21) does not apply
+        new SupportedTypeValidator(false).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
     }

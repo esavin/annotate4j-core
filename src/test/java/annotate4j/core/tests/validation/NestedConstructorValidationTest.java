@@ -6,6 +6,7 @@ import annotate4j.core.bin.exceptions.FieldReadException;
 import annotate4j.core.bin.loader.InputStreamLoader;
 import annotate4j.core.validation.Validator;
 import annotate4j.core.validation.ValidatorImpl;
+import annotate4j.core.validation.exceptions.UnsupportedTypeException;
 import annotate4j.core.validation.exceptions.ValidationException;
 import annotate4j.core.validation.exceptions.ValidationIllegalAccessException;
 import annotate4j.core.validation.exceptions.ValidationInstantiationException;
@@ -68,8 +69,21 @@ public class NestedConstructorValidationTest {
 
     @Test
     public void testInterfaceNestedFieldTypeIsRejected() {
-        expectInstantiationException(new ValidatorImpl(), StructureWithInterfaceItem.class,
-                NestedInterface.class);
+        // an interface can never be instantiated by the loader either; interfaces keep
+        // their pre-issue-21 rejection — UnsupportedTypeException from the
+        // supported-type recursion (the same contract as a Collection-typed field) —
+        // and are rejected before load, naming the type
+        try {
+            new ValidatorImpl().validate(StructureWithInterfaceItem.class);
+            fail("Expected a rejection: the interface " + NestedInterface.class.getName()
+                    + " can not be instantiated by the loader (issue 21)");
+        } catch (UnsupportedTypeException e) {
+            Assert.assertTrue(e.getMessage().contains(NestedInterface.class.getName()),
+                    "the message must name the unsupported type, got: " + e.getMessage());
+        } catch (ValidationException e) {
+            fail("Expected UnsupportedTypeException for " + NestedInterface.class.getName() + ", got "
+                    + e.getClass().getName() + ": " + e.getMessage());
+        }
     }
 
     // --- container entries ---
@@ -97,6 +111,41 @@ public class NestedConstructorValidationTest {
     @Test
     public void testPublicNoArgConstructorsAreAccepted() throws ValidationException {
         new ValidatorImpl().validate(FullySupportedStructure.class);
+    }
+
+    // --- load validation and dump validation are split (issue 21) ---
+
+    @Test
+    public void testValidateForLoadRejectsMissingNoArgConstructor() {
+        Validator validator = new ValidatorImpl();
+        try {
+            validator.validateForLoad(StructureWithArgOnlyItem.class);
+            fail("Expected ValidationInstantiationException from validateForLoad: "
+                    + ArgOnlyConstructorItem.class.getName() + " has no no-arg constructor");
+        } catch (ValidationInstantiationException e) {
+            Assert.assertTrue(e.getMessage().contains(ArgOnlyConstructorItem.class.getName()),
+                    "the message must name the class that can not be instantiated, got: " + e.getMessage());
+        } catch (ValidationException e) {
+            fail("Expected ValidationInstantiationException, got " + e.getClass().getName()
+                    + ": " + e.getMessage());
+        }
+    }
+
+    @Test
+    public void testValidateForDumpDoesNotRequireNoArgConstructor() throws ValidationException {
+        // the dumper writes from an existing instance and never instantiates nested
+        // types, so dump validation must not get the load-only constructor requirement
+        Validator validator = new ValidatorImpl();
+        validator.validateForDump(StructureWithArgOnlyItem.class);
+        validator.validateForDump(StructureWithPrivateConstructorItem.class);
+        validator.validateForDump(StructureWithAbstractItem.class);
+    }
+
+    @Test
+    public void testValidateForLoadAndDumpAcceptSupportedConstructors() throws ValidationException {
+        Validator validator = new ValidatorImpl();
+        validator.validateForLoad(FullySupportedStructure.class);
+        validator.validateForDump(FullySupportedStructure.class);
     }
 
     // --- a throwing constructor can not be detected statically ---

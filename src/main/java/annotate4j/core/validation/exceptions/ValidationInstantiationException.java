@@ -23,6 +23,9 @@ public class ValidationInstantiationException extends ValidationException {
 
     @Override
     public String getMessage() {
-        return "Can not instantiate class " + clazz.getName() + ", cause: the class may be abstract or an interface";
+        return "Can not instantiate class " + clazz.getName()
+                + ", cause: the class may be abstract or an interface, may have no no-arg"
+                + " constructor, or the constructor itself may have thrown"
+                + (throwable != null ? " (" + throwable + ")" : "");
     }
 }
