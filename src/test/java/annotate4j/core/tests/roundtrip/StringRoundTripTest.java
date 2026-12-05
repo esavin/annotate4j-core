@@ -12,7 +12,6 @@ import org.testng.annotations.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 
 /**
  * Round-trip tests for String fields (issue 10): load(dump(x)) must reproduce x, the dumper
@@ -88,23 +87,18 @@ public class StringRoundTripTest {
     }
 
     @Test
-    public void testCyrillicStringBytesAreIso88591() throws Exception {
-        // 'Привет' is not representable in ISO-8859-1: the byte-oriented format can not
-        // carry it, but the dumped bytes must still be the deterministic ISO-8859-1
-        // encoding of the string on every platform (not the platform default charset
-        // and not the low byte of each char as with DataOutput.writeBytes)
-        byte[] expected = concat("Привет".getBytes(StandardCharsets.ISO_8859_1), new byte[]{0});
-        Assert.assertEquals(dump(new CyrillicStringStruct()), expected,
-                "'Привет' must be dumped as its ISO-8859-1 encoding plus the 0 terminator");
-    }
-
-    @Test
-    public void testCyrillicStringRoundTripIsDeterministic() throws Exception {
-        CyrillicStringStruct loaded = (CyrillicStringStruct) load(dump(new CyrillicStringStruct()), new CyrillicStringStruct());
-        String expected = new String("Привет".getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.ISO_8859_1);
-        Assert.assertEquals(loaded.getName(), expected,
-                "the byte-oriented ISO-8859-1 contract is deterministic: characters above U+00FF " +
-                        "are replaced on write, so the loaded string equals the ISO-8859-1 normalized form");
+    public void testNonLatin1StringRejected() throws Exception {
+        // contract change by issue 13: 'Привет' is not representable in ISO-8859-1, and the
+        // strict encoding policy (CharsetEncoder with CodingErrorAction.REPORT) must reject
+        // it instead of silently replacing every character with '?' and losing the value
+        try {
+            dump(new CyrillicStringStruct());
+            Assert.fail("a string that is not representable in ISO-8859-1 must be rejected"
+                    + " with a FieldWriteException, not silently replaced (issue 13)");
+        } catch (annotate4j.core.bin.dump.exceptions.FieldWriteException e) {
+            Assert.assertTrue(e.getMessage().contains("name"),
+                    "the error must name the field, got: " + e.getMessage());
+        }
     }
 
     @Test
@@ -122,13 +116,6 @@ public class StringRoundTripTest {
 
     private static Object load(byte[] data, Object instance) throws Exception {
         return new InputStreamLoader(new ByteArrayInputStream(data), instance).load();
-    }
-
-    private static byte[] concat(byte[] a, byte[] b) {
-        byte[] result = new byte[a.length + b.length];
-        System.arraycopy(a, 0, result, 0, a.length);
-        System.arraycopy(b, 0, result, a.length, b.length);
-        return result;
     }
 
     public static class PlainStringStruct {
