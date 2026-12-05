@@ -35,7 +35,9 @@ import java.util.logging.Logger;
  */
 public class OrderedFieldValidator implements Validator {
 
-    private static Logger log = Logger.getLogger(DuplicateFieldOrderIndexValidator.class.getName());
+    // the logger used to be named after DuplicateFieldOrderIndexValidator (a copy-paste
+    // slip), so the FINE log lines of this validator appeared under another class' name
+    private static final Logger log = Logger.getLogger(OrderedFieldValidator.class.getName());
 
     private final static Set<Class> systemTypes = new HashSet<Class>();
 
