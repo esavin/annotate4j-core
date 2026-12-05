@@ -48,6 +48,13 @@ structure read with the loader can be written back in the same layout.
   `Byte`/`Short`/`Integer`/`Long` elements directly (in the byte order of the container
   field, issue 09), other
   elements through a child `OutputStreamBuilder` carrying the element path.
+- List element hook: a dumper subclass overrides
+  `OutputStreamBuilder.writeListElement(Field, List, int)` instead of copying `writeList`;
+  by default it writes the element at the index as a container element with the path
+  `field[index]`. It is the dump-side counterpart of the loader's `addListElement`: a list
+  that keeps `null` placeholders for multi-slot entries (the Java constant pool of
+  annotate4j-classfile) skips them here, where the default path would reject them (the
+  issue-12 null contract).
 - `Map` fields are written by iterating `entrySet()` and writing each key and each value
   through the same mechanism as list elements.
 - Null contract (issue 12): null has no stream representation — the loader has no presence
@@ -108,6 +115,7 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/annotation/FieldPrefix.java - prefix metadata
 - src/main/java/annotate4j/core/annotation/FieldPostfix.java - postfix metadata
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter lookup
+- src/test/java/annotate4j/core/tests/roundtrip/ListElementHookRoundTripTest.java - TestNG test: a two-slot entry (the constant-pool model) occupies two positions through `addListElement` / `writeListElement`, sized and until-EOF alike, and round-trips; the plain dumper rejects the placeholder
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - the read side
@@ -210,8 +218,11 @@ the byte-oriented format is therefore: representable Latin-1 strings round-trip 
 and everything else fails the dump loudly instead of loading back changed.
 
 `writeContainer(Field f)` recognises `List`, `Map` and arrays. `writeMap(Field f)` iterates
-`entrySet()` and writes key and value through `writeContainerElement`, the same helper
-`writeList(Field f)` uses for elements; a null list/map/array element and a map entry with
+`entrySet()` and writes key and value through `writeContainerElement`;
+`writeList(Field f)` writes each element through `writeListElement(Field f, List list,
+int index)`, which by default calls that helper for the element at the index — a subclass
+overrides it to skip the `null` placeholders of multi-slot entries, the dump-side
+counterpart of the loader's `addListElement`. Either way a null list/map/array element and a map entry with
 a null key or value are rejected with a `FieldWriteException` naming the element path
 (issue 12 — the loader has no null concept, and the previous silent skip shrank the
 container on the wire and desynchronized the load). `writeArray` covers

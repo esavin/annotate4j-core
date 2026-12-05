@@ -54,6 +54,15 @@ injects the values through the JavaBean setters.
   follows it can never be read, so the validator rejects every other placement
   (`MisplacedUntilEofException`). The boundary decision is exact: the loader counts the bytes consumed from the
   stream, so even a scalar element cut in half (e.g. two bytes of an `int`) is detected.
+- List element hook for formats whose stream entries do not map one-to-one to list
+  elements: a loader subclass overrides `GenericLoader.addListElement(Field, List, Object)`
+  instead of copying `readList`. It stores the element just read and returns how many
+  positions of the container that element occupies, so the sized loop still stops at the
+  declared size and the until-EOF loop counts positions; the default stores the element as
+  the single entry it is and returns 1. The model is the Java constant pool of
+  annotate4j-classfile, where a two-slot `CONSTANT_Long_info` is kept as one object
+  followed by a `null` placeholder. The clone tree keeps the subclass in charge, so the
+  override applies to nested structures as well.
 - An until-EOF element (or map pair) that is read successfully but consumes no bytes fails
   the load fast with a `FieldReadException` ("... consumed no bytes: ...") before it is added
   to the container (issue 01): such a zero-width element never requests the stream, so the
@@ -297,11 +306,15 @@ field, so a `LittleEndian` annotation on the map field applies to numeric keys a
 (issue 09), the same endianness rule as for lists and arrays.
 `readList` follows the same "fill the existing list, set only when newly created" pattern,
 including the fail-fast setter resolution. Both loops wrap the container mutation
-(`list.add` / `map.put`, issue 28): an immutable container returned by the getter
+(`addListElement` / `map.put`, issue 28): an immutable container returned by the getter
 (`List.of()`, `Map.of()`, `Collections.unmodifiableList`, ...) raises a `FieldReadException`
 naming the class, the field and the element/pair index, with the
 `UnsupportedOperationException` kept as the cause — never a raw unchecked exception after a
-partial read. Inside
+partial read. The list loop does not call `list.add` itself: it stores every element
+through `GenericLoader.addListElement(Field f, List list, Object element)` and adds the
+returned number of positions to its counter, so a subclass implements multi-slot entries
+(the constant-pool model of annotate4j-classfile) without copying the loop — including its
+zero-progress, truncation and immutable-container handling. Inside
 a container, `readContainerEntry` handles numeric scalars, `String.class` (delegating to the
 private `readNullTerminatedString(byte terminator)` with terminator `0`, which reads bytes until
 the terminator and decodes them as ISO-8859-1), and otherwise nested annotated classes. An

@@ -720,9 +720,36 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             throw nullValue("field " + fieldPath(f));
         }
         for (int i = 0; i < l.size(); i++) {
-            writeContainerElement(f, l.get(i), fieldPath(f) + "[" + i + "]");
+            writeListElement(f, l, i);
         }
         return true;
+    }
+
+    /**
+     * Writes the element at {@code index} of a {@code List} container field: by default the
+     * element itself, through {@link #writeContainerElement(Field, Object, String)} with the
+     * element path {@code field[index]}.
+     *
+     * <p>The dump-side counterpart of {@code GenericLoader.addListElement}. A format whose
+     * stream entries do not map one-to-one to list elements overrides this method instead of
+     * copying {@code writeList}: the Java constant pool, for example, keeps a
+     * {@code CONSTANT_Long_info} as one object followed by a {@code null} placeholder for its
+     * second position (annotate4j-classfile), and the override skips such a placeholder,
+     * which otherwise hits the null contract. The clone tree keeps the runtime class of the
+     * builder (see {@link #clone()}), so the override applies to nested structures as well.
+     * The index and the whole list are handed over, so the override can recognize a
+     * placeholder by its neighbours; anything else should be passed on to
+     * {@code super.writeListElement}, which keeps the null contract and the element path in
+     * the error messages.
+     *
+     * @param f     the {@code List} field being written
+     * @param list  the list value of the field
+     * @param index the position of the element in the list
+     * @throws IOException         when the stream fails
+     * @throws FieldWriteException when the element can not be written
+     */
+    protected void writeListElement(Field f, List list, int index) throws IOException, FieldWriteException {
+        writeContainerElement(f, list.get(index), fieldPath(f) + "[" + index + "]");
     }
 
     private boolean writeMap(Field f) throws NoSuchMethodException,

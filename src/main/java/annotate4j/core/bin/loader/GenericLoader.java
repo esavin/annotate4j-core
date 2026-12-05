@@ -1163,7 +1163,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 throw zeroProgressException(f, l);
             }
             try {
-                list.add(o);
+                l += addListElement(f, list, o);
             } catch (UnsupportedOperationException e) {
                 // issue 28: an immutable container returned by the getter (List.of(),
                 // Collections.unmodifiableList, ...) must not leak a raw
@@ -1174,7 +1174,6 @@ public abstract class GenericLoader implements Loader, Cloneable {
                         + " is immutable; a pre-initialized container must be mutable"
                         + " (e.g. new ArrayList<>())", e);
             }
-            l++;
         }
 
 
@@ -1214,6 +1213,35 @@ public abstract class GenericLoader implements Loader, Cloneable {
      */
     private static boolean isBigEndian(Field f) {
         return f == null || f.getDeclaredAnnotation(LittleEndian.class) == null;
+    }
+
+    /**
+     * Stores one element that was read from a {@code List} container field and reports how
+     * many positions of the container the element occupies on the stream. The default
+     * stores the element as the single list entry it is and reports one position, so the
+     * loop of {@link #readList(Field)} counts one position per element.
+     *
+     * <p>A format whose stream entries do not map one-to-one to list elements overrides
+     * this method instead of {@code readList}: the Java constant pool, for example, stores a
+     * {@code CONSTANT_Long_info} in two positions but keeps it as one object followed by a
+     * {@code null} placeholder (annotate4j-classfile). The override stores the element
+     * together with its placeholders and returns the number of positions consumed, so the
+     * sized loop still stops at the declared size and the until-EOF loop reports positions.
+     * The whole clone tree keeps the runtime class of the loader (see {@link #clone()}), so
+     * the override applies to nested structures as well. A
+     * {@code FieldReadException} raised here fails the load as it is; an
+     * {@code UnsupportedOperationException} from an immutable container is reported by
+     * {@code readList} (issue 28).
+     *
+     * @param f       the {@code List} field being read
+     * @param list    the target list — the one returned by the getter, or the newly created one
+     * @param element the element read by {@link #readContainerEntry(Class, Field)}
+     * @return the number of container positions the element occupies, at least 1
+     * @throws FieldReadException when the element can not be stored
+     */
+    protected long addListElement(Field f, List list, Object element) throws FieldReadException {
+        list.add(element);
+        return 1;
     }
 
     /**

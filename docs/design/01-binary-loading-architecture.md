@@ -138,9 +138,14 @@ public abstract class GenericLoader implements Loader, Cloneable {
 With the exception of `in` and `instance`, the loader state (`parent`, `countingStream`,
 `injectedVariable`, `isNeedInjection`, `cs`) is package-private and the helper read methods
 (`readClassInstance`, `readContainer`, `readNumber`, ...) are package-private, `protected`
-or `private` — none is public — so the only supported
-public entry point for callers and subclasses is the `Loader` interface implemented by
-`InputStreamLoader`.
+or `private` — none is public. Callers use the `Loader` interface implemented by
+`InputStreamLoader`. A format project subclasses `InputStreamLoader` (or `GenericLoader`)
+and overrides the `protected` extension points — the read methods `readList`, `readMap`,
+`readContainerEntry`, `verifyPrefix` / `verifyPostfix` and `getContainerReadSpec`, the
+end-of-stream helpers `streamPosition`, `isEndOfStream`, `isTruncatedElement` and
+`truncatedStreamException`, the list element hook `addListElement` and the deprecated
+`getContainerSize` bridge — and the self-cloning keeps the subclass in charge of the whole
+load tree. annotate4j-classfile's `EntrySizeSupportLoader` is the one such subclass.
 `InputStreamLoader` (src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java) wraps an
 `InputStream` in a `DataInputStream`:
 ```java
@@ -278,11 +283,24 @@ previously the in-flight key was silently put into the map with whatever value o
 instance was available). `readList` follows
 the same shape: fill the list returned by the getter, and only call the setter when the loader
 created the list itself (with the same fail-fast setter resolution). Both loops wrap the
-container mutation (`list.add` / `map.put`, issue 28): an immutable container returned by the
+container mutation (`addListElement` / `map.put`, issue 28): an immutable container returned by the
 getter (`List.of()`, `Map.of()`, `Collections.unmodifiableList`, ...) raises a
 `FieldReadException` naming the class, the field and the element/pair index, with the
 `UnsupportedOperationException` kept as the cause — never a raw unchecked exception after a
-partial read.
+partial read. The list loop stores every element through the protected hook
+```java
+    protected long addListElement(Field f, List list, Object element) throws FieldReadException {
+        list.add(element);
+        return 1;
+    }
+```
+and adds the returned number of positions to its counter: a format whose stream entries do
+not map one-to-one to list elements overrides the hook instead of copying the loop. The
+model is the Java constant pool, where a `CONSTANT_Long_info` occupies two positions but is
+kept as one object followed by a `null` placeholder — annotate4j-classfile used to override
+`readList` with a copy of the loop and lost every later fix of it. The dump side has the
+counterpart `OutputStreamBuilder.writeListElement(Field f, List list, int index)`, which
+skips such placeholders before the null contract sees them.
 
 The numeric read helpers (`readLong`, `readInt`, `readShort`, `readByte`) and the array
 readers (`readByteArray`, `readShortArray`, `readIntArray`, `readLongArray`) are thin wrappers
@@ -631,7 +649,9 @@ defaults.
   writes around every string value, nested object and container element, so
   prefixed/postfixed fields round-trip; a mismatching or truncated literal fails the load
   with a `FieldReadException`. On numeric scalar fields and primitive numeric arrays the
-  annotations stay inert on both sides.
+  annotations stay inert on both sides. The two list element hooks are symmetric as well:
+  a loader subclass that stores multi-slot entries through `addListElement` is paired with
+  a dumper subclass that skips their placeholders through `writeListElement`.
 
 ## Source Files
 
