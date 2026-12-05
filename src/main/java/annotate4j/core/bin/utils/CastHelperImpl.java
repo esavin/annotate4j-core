@@ -1,6 +1,5 @@
 package annotate4j.core.bin.utils;
 
-import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.exceptions.CastException;
 import annotate4j.core.bin.exceptions.ClassesNotInSameHierarchyException;
 import annotate4j.core.bin.exceptions.FieldReadException;
@@ -15,7 +14,14 @@ import java.lang.reflect.Method;
 public class CastHelperImpl implements CastHelper {
 
     /**
-     * Copy all fields value from parent object to inheritor
+     * Copy all ordered field values from parent object to inheritor
+     *
+     * <p>The walk covers the whole hierarchy of {@code parent}, not only the
+     * fields its own class declares (issue 08): the load that preceded the
+     * class switch read every ordered field from the topmost superclass down,
+     * and the continuation load reads only the fields declared below
+     * {@code parent}'s class, so a field of an upper superclass level would be
+     * silently lost if it were not copied here.
      *
      * @param parent    parent object
      * @param inheritor inherit object
@@ -34,11 +40,8 @@ public class CastHelperImpl implements CastHelper {
                     inheritor.getClass().getName());
         }
 
-        Field[] fields = parent.getClass().getDeclaredFields();
+        Field[] fields = FieldsBuilder.buildFields(parent, null);
         for (int i = 0; i < fields.length; i++) {
-            if (fields[i].getAnnotation(FieldOrder.class) == null) {
-                continue;
-            }
             try {
                 Method parentGetter = ReflectionHelper.getGetter(parent.getClass(), fields[i].getName());
                 Method childSetter = ReflectionHelper.getSetter(inheritor.getClass(), fields[i].getName(), fields[i].getType());

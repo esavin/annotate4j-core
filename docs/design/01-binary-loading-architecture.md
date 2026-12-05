@@ -298,7 +298,11 @@ method parameter and is used only within the call: `ClassSwitcherImpl` keeps no 
 (the map field was removed, issue 13), so one switcher instance can be shared by the whole
 loader clone tree — and by concurrent loads — without races on the injected values.
 `CastHelperImpl.cast(parent, inheritor)`
-copies every field that carries `FieldOrder` from parent to inheritor through getter/setter
+copies every field that carries `FieldOrder` in the parent's whole hierarchy
+(`FieldsBuilder.buildFields(parent, null)` — the load that preceded the switch read the
+fields from the topmost superclass down, and the continuation load reads only the fields
+declared below the parent's class, so the upper superclass levels must be copied here,
+issue 08) from parent to inheritor through getter/setter
 pairs, throwing `ClassesNotInSameHierarchyException` if `parent.getClass().isInstance(inheritor)`
 is false. A field that can not be copied (no matching getter/setter pair, or an accessor that
 fails) aborts the switch with `CastException` — a `FieldReadException` (issue 12) — instead of

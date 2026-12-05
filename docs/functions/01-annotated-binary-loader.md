@@ -90,7 +90,8 @@ injects the values through the JavaBean setters.
 - Dynamic subclass selection after the fields of a structural class are read: if the class
   implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), the recorded field
   values are used to obtain the concrete
-  subclass, the already read values are copied into it (`CastHelperImpl.cast`) and
+  subclass, the already read values of the whole hierarchy (including fields declared
+  by upper superclass levels) are copied into it (`CastHelperImpl.cast`) and
   loading continues on the subclass.
 - Partial instance on end of file between top-level fields: when the stream ends while a
   top-level structure is only partially read, the thrown `FieldReadException` carries the
