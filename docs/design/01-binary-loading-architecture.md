@@ -64,8 +64,12 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   field, optionally adjusted by `corrector()` — the corrector is only allowed in this
   mode), or `untilEof() = true` (read until the end of the
   stream, issue 14); a container field without the annotation is rejected by the validator
-  (`MissingContainerSizeException`) and fails fast at load time. The declaration rules are
-  shared by the validator, the loader and the dumper through
+  (`MissingContainerSizeException`) and fails fast at load time. Exactly one of the three
+  sources must be set — an annotation naming none of them is
+  `DeclarationProblem.NO_SIZE_SOURCE` — and a `String` field can not combine
+  `ContainerSize` with `StringTerminator` (the validator rejects the pair with
+  `AmbiguousStringSizeException`: the loader honours the terminator, the dumper the size).
+  The declaration rules are shared by the validator, the loader and the dumper through
   `ContainerSizeHelper.checkDeclaration` (issue 16).
 - `StringTerminator` (`byte value()`, default `0`, `@Target({ElementType.FIELD})`,
   `@Retention(RetentionPolicy.RUNTIME)`) — the byte that ends a `String` field value.

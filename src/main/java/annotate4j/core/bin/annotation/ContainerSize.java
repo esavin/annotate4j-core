@@ -30,7 +30,10 @@ import java.lang.annotation.Target;
  * {@code corrector()} is only allowed in the counter-based mode (with {@code fieldName()});
  * a contradictory declaration is rejected by the validator and fails the load/dump fast
  * (issue 16). {@code untilEof} is not supported for {@code String} fields (a string needs a
- * terminator or a fixed size).
+ * terminator or a fixed size), and a {@code String} field can not combine
+ * {@code ContainerSize} with {@code StringTerminator}: the validator rejects the pair.
+ * An annotation that names none of the three sources - every member left at its default -
+ * is a configuration error as well.
  *
  * @author Eugene Savin
  */

@@ -14,7 +14,10 @@ import annotate4j.core.bin.annotation.ContainerSize;
  * is a valid fixed size, and a {@code value() < -1} is a configuration error. The three
  * sources — fixed {@code value()}, counter {@code fieldName()} and {@code untilEof()} — are
  * mutually exclusive, and {@code corrector()} is only allowed in the counter-based mode
- * (with {@code fieldName()}), where it is added to the counter value.
+ * (with {@code fieldName()}), where it is added to the counter value. Exactly one of the
+ * three sources must be set: an annotation that names none of them ({@code value() == -1},
+ * an empty {@code fieldName()} and {@code untilEof() == false}) is a configuration error
+ * too.
  *
  * @author Eugene Savin
  */
@@ -51,7 +54,13 @@ public final class ContainerSizeHelper {
          * {@code corrector() != 0} combined with a fixed {@code value()}: the corrector
          * applies only to the counter-based mode.
          */
-        MISPLACED_CORRECTOR
+        MISPLACED_CORRECTOR,
+        /**
+         * No size source at all: {@code value() == -1}, {@code fieldName()} is empty and
+         * {@code untilEof()} is false. The annotation says the container is sized, but not
+         * by what.
+         */
+        NO_SIZE_SOURCE
     }
 
     /**
@@ -66,6 +75,9 @@ public final class ContainerSizeHelper {
                 return DeclarationProblem.UNTIL_EOF_COMBINATION;
             }
             return DeclarationProblem.NONE;
+        }
+        if (cs.value() == -1 && cs.fieldName().isEmpty()) {
+            return DeclarationProblem.NO_SIZE_SOURCE;
         }
         if (cs.value() != -1 && !cs.fieldName().isEmpty()) {
             return DeclarationProblem.FIXED_AND_COUNTER;
@@ -105,6 +117,10 @@ public final class ContainerSizeHelper {
                         + " declares corrector()=" + cs.corrector() + " together with the fixed size value()="
                         + cs.value() + ": the corrector applies only to the counter-based mode"
                         + " (@ContainerSize(fieldName = ...))";
+            case NO_SIZE_SOURCE:
+                return "@ContainerSize on field " + fieldName + " in class " + className
+                        + " declares no size source: set value() (a fixed size), fieldName()"
+                        + " (a counter field) or untilEof = true";
             default:
                 throw new IllegalArgumentException("No description for " + problem);
         }

@@ -39,8 +39,9 @@ injects the values through the JavaBean setters.
   the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
   `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or
   `ContainerSize.untilEof()` — `true` reads the container until the end of the stream
-  (issue 14). A container field without `ContainerSize` is a configuration error: the
-  loader fails fast with a `FieldReadException` and the validator rejects the structure.
+  (issue 14). A container field without `ContainerSize`, or with an annotation that names
+  no size source, is a configuration error: the loader fails fast with a
+  `FieldReadException` naming the field and the validator rejects the structure.
 - `Map<K, V>` fields: `ContainerSize` gives the number of key/value pairs; each pair is read as
   one key entry followed by one value entry. Key and value types are taken from the field's
   generic parameters — numeric scalars, `String` (read as a zero-terminated value) or a nested
@@ -80,7 +81,9 @@ injects the values through the JavaBean setters.
   terminator byte (`StringTerminator.value()`, default `0`) ends the value. Otherwise, with
   `ContainerSize` the length is taken from the annotation. With neither annotation the field is
   read as a null-terminated string (terminator `0`). Bytes are decoded one byte per char
-  (ISO-8859-1); when both annotations are present `StringTerminator` wins. A fixed
+  (ISO-8859-1); when both annotations are present `StringTerminator` wins — a combination
+  the validator rejects (`AmbiguousStringSizeException`), because the dumper enforces the
+  declared size the loader ignores. A fixed
   `ContainerSize` length outside `0..Integer.MAX_VALUE` is rejected with a
   `FieldReadException` before any buffer is allocated (issue 15), and a configurable
   maximum (`setMaxFixedStringBytes(int)`, default `Integer.MAX_VALUE`) lets a loader over

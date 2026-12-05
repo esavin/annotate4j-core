@@ -7,6 +7,7 @@ import annotate4j.core.bin.dump.OutputStreamBuilder;
 import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import annotate4j.core.bin.exceptions.FieldReadException;
 import annotate4j.core.bin.loader.InputStreamLoader;
+import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.validation.ValidatorImpl;
 import annotate4j.core.validation.exceptions.ValidationException;
 import org.testng.Assert;
@@ -14,6 +15,7 @@ import org.testng.annotations.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -113,6 +115,31 @@ public class ContainerDeclarationAmbiguityValidationTest {
         } catch (FieldWriteException e) {
             Assert.assertTrue(e.getMessage().contains("declares no size source"), e.getMessage());
         }
+    }
+
+    @Test
+    public void testEveryRealSourceStaysConsistent() throws Exception {
+        // the new rule fires only when NO source is set
+        Assert.assertEquals(check(BareList.class, "items"), ContainerSizeHelper.DeclarationProblem.NO_SIZE_SOURCE);
+        Assert.assertEquals(check(CorrectorOnly.class, "items"), ContainerSizeHelper.DeclarationProblem.NO_SIZE_SOURCE);
+        Assert.assertEquals(check(FixedList.class, "items"), ContainerSizeHelper.DeclarationProblem.NONE);
+        Assert.assertEquals(check(CounterList.class, "items"), ContainerSizeHelper.DeclarationProblem.NONE);
+        Assert.assertEquals(check(UntilEofList.class, "items"), ContainerSizeHelper.DeclarationProblem.NONE);
+        // and the other rules are untouched
+        Assert.assertEquals(check(FixedAndCounterList.class, "items"), ContainerSizeHelper.DeclarationProblem.FIXED_AND_COUNTER);
+        Assert.assertEquals(check(NegativeFixedList.class, "items"), ContainerSizeHelper.DeclarationProblem.NEGATIVE_FIXED_SIZE);
+    }
+
+    @Test
+    public void testDescriptionNamesTheFieldAndTheRemedy() {
+        String message = ContainerSizeHelper.describeProblem(
+                ContainerSizeHelper.DeclarationProblem.NO_SIZE_SOURCE, null, "items", "com.example.Struct");
+        Assert.assertTrue(message.contains("items") && message.contains("untilEof"), message);
+    }
+
+    private static ContainerSizeHelper.DeclarationProblem check(Class<?> structure, String fieldName) throws Exception {
+        Field field = structure.getDeclaredField(fieldName);
+        return ContainerSizeHelper.checkDeclaration(field.getAnnotation(ContainerSize.class));
     }
 
     private static void expectAmbiguousString(ValidationCall call) throws Exception {
@@ -239,6 +266,76 @@ public class ContainerDeclarationAmbiguityValidationTest {
     public static class CorrectorOnly {
         @FieldOrder(index = 1)
         @ContainerSize(corrector = 5)
+        private List<Integer> items = new ArrayList<Integer>();
+
+        public List<Integer> getItems() {
+            return items;
+        }
+    }
+
+    public static class FixedList {
+        @FieldOrder(index = 1)
+        @ContainerSize(value = 0)
+        private List<Integer> items = new ArrayList<Integer>();
+
+        public List<Integer> getItems() {
+            return items;
+        }
+    }
+
+    public static class CounterList {
+        @FieldOrder(index = 1)
+        private int count;
+        @FieldOrder(index = 2)
+        @ContainerSize(fieldName = "count")
+        private List<Integer> items = new ArrayList<Integer>();
+
+        public int getCount() {
+            return count;
+        }
+
+        public void setCount(int count) {
+            this.count = count;
+        }
+
+        public List<Integer> getItems() {
+            return items;
+        }
+    }
+
+    public static class FixedAndCounterList {
+        @FieldOrder(index = 1)
+        private int count;
+        @FieldOrder(index = 2)
+        @ContainerSize(value = 3, fieldName = "count")
+        private List<Integer> items = new ArrayList<Integer>();
+
+        public int getCount() {
+            return count;
+        }
+
+        public void setCount(int count) {
+            this.count = count;
+        }
+
+        public List<Integer> getItems() {
+            return items;
+        }
+    }
+
+    public static class NegativeFixedList {
+        @FieldOrder(index = 1)
+        @ContainerSize(value = -2)
+        private List<Integer> items = new ArrayList<Integer>();
+
+        public List<Integer> getItems() {
+            return items;
+        }
+    }
+
+    public static class UntilEofList {
+        @FieldOrder(index = 1)
+        @ContainerSize(untilEof = true)
         private List<Integer> items = new ArrayList<Integer>();
 
         public List<Integer> getItems() {

@@ -2,6 +2,7 @@ package annotate4j.core.validation;
 
 import annotate4j.core.bin.annotation.ContainerSize;
 import annotate4j.core.bin.annotation.FieldOrder;
+import annotate4j.core.bin.annotation.StringTerminator;
 import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.FieldsBuilder;
@@ -35,6 +36,13 @@ public class ContainerValidator extends FieldValidator {
             }
             return;
         }
+        if (field.getType().equals(String.class)
+                && AnnotationHelper.getAnnotationOrNull(field, StringTerminator.class) != null) {
+            // the two annotations disagree on how the value is delimited: the loader reads
+            // up to the terminator and ignores the size, the dumper enforces the size - a
+            // String field can not carry both
+            throw new AmbiguousStringSizeException(clazz, field);
+        }
         // the declaration rules are shared with the loader and the dumper (issue 16):
         // value() == -1 means "no fixed size", value() >= 0 - including zero - is a valid
         // fixed size, value() < -1 is a configuration error, the fixed size / counter
@@ -49,6 +57,8 @@ public class ContainerValidator extends FieldValidator {
                 throw new InvalidContainerSizeException(clazz, field, cs);
             case MISPLACED_CORRECTOR:
                 throw new InvalidContainerSizeCorrectorException(clazz, field, cs);
+            case NO_SIZE_SOURCE:
+                throw new MissingContainerSizeSourceException(clazz, field);
             default:
                 break;
         }

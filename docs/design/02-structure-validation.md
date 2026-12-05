@@ -327,6 +327,15 @@ This method is documented in the class Javadoc as the extension point for custom
   return type instead; only if that getter is also absent does it raise
   `MissingContainerSizeFieldException`. The numeric check accepts `Number`, `int`, `long`,
   `byte` or `short` and otherwise raises `WrongContainerSizeTypeException`.
+  Two more declarations are rejected as configuration errors. An annotation that names no
+  size source at all — `value() == -1`, an empty `fieldName()` and `untilEof() == false` —
+  is `DeclarationProblem.NO_SIZE_SOURCE` in the shared `checkDeclaration` rules and raises
+  `MissingContainerSizeSourceException` (the loader and the dumper report the same problem
+  with the same diagnosis from `ContainerSizeHelper.describeProblem`). A `String` field
+  carrying both `ContainerSize` and `StringTerminator` raises
+  `AmbiguousStringSizeException`: the loader reads the value up to the terminator and
+  ignores the declared size, while the dumper enforces that size, so the pair has no single
+  well-defined meaning.
 
 ### Exception hierarchy
 **File:** src/main/java/annotate4j/core/validation/exceptions/
@@ -339,7 +348,10 @@ This method is documented in the class Javadoc as the extension point for custom
 `CounterFieldNotInitializedException`, `MandatoryRecursionException`,
 `ValidationInstantiationException`,
 `ValidationIllegalAccessException` and its subclass `InaccessibleStructureClassException`
-(a non-public structure class whose accessors the loader or the dumper would have to invoke).
+(a non-public structure class whose accessors the loader or the dumper would have to invoke),
+`MissingContainerSizeSourceException` (a `@ContainerSize` without any size source) and
+`AmbiguousStringSizeException` (a `String` field with both `@ContainerSize` and
+`@StringTerminator`).
 
 ## Design Decisions
 

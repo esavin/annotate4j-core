@@ -147,9 +147,10 @@ performs these checks itself.
 Container size check (issue 06): for a `List`/`Map`/array field with a sized
 `@ContainerSize`, `checkContainerSize` first verifies the declaration itself against the
 rules shared with the loader and the validator (`ContainerSizeHelper.checkDeclaration`,
-issue 16) — a fixed size below -1, a fixed size combined with `fieldName()`, or a
-`corrector()` outside the counter-based mode is a configuration error rejected with a
-`FieldWriteException` before the first byte of the field, not a size mismatch — then
+issue 16) — a fixed size below -1, a fixed size combined with `fieldName()`, an annotation
+without any size source, or a `corrector()` outside the counter-based mode is a
+configuration error rejected with a `FieldWriteException` before the first byte of the
+field, not a size mismatch — then
 computes the expected element count with the same
 algorithm as `GenericLoader.getContainerReadSpec` — the fixed `value()`, or the counter
 field named by `fieldName()` with the unsigned-byte reinterpretation of a negative raw
@@ -289,5 +290,5 @@ inert — one uniform documented contract for every field kind; the attributes a
 API compatibility.
 
 ---
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core, annotate4j.core.bin.dump*

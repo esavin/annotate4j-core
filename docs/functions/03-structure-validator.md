@@ -117,14 +117,21 @@ is reported as a `ValidationException` subtype from
   The declaration rules are shared with the loader and the dumper through
   `ContainerSizeHelper.checkDeclaration` (issue 16): `value() == -1` is the reserved
   "not set" marker, every `value() >= 0` — including zero, an empty container — is a valid
-  fixed size, and the fixed size / counter field / until-EOF sources are mutually
-  exclusive. Violations raise `InvalidContainerSizeException` when `value() < -1`,
+  fixed size, and exactly one of the fixed size / counter field / until-EOF sources must be
+  declared: they are mutually exclusive, and an annotation naming none of them
+  (`value() == -1`, an empty `fieldName()`, `untilEof() == false`) is a configuration error
+  too. Violations raise `InvalidContainerSizeException` when `value() < -1`,
   `AmbiguousUntilEofException` when `untilEof = true` is combined with `value()`,
   `fieldName()` or `corrector()`, `UnsupportedTypeException` when `untilEof = true` is put
   on a non-container field, `AmbiguousContainerSizeValueException` when a fixed `value()`
-  (any value except -1, zero included) is combined with `fieldName()`, and
+  (any value except -1, zero included) is combined with `fieldName()`,
   `InvalidContainerSizeCorrectorException` when a non-zero `corrector()` is combined with a
-  fixed `value()` (the corrector applies only to the counter-based mode).
+  fixed `value()` (the corrector applies only to the counter-based mode), and
+  `MissingContainerSizeSourceException` when the annotation names no size source at all.
+  A `String` field can not carry both `@ContainerSize` and `@StringTerminator`
+  (`AmbiguousStringSizeException`): the loader reads the value up to the terminator and
+  ignores the declared size, while the dumper enforces that size, so exactly one of the two
+  must be declared.
   `MissingContainerSizeFieldException` when neither a field nor a getter with the named
   counter exists, `WrongContainerSizeTypeException` when the counter field type or getter
   return type is not numeric, `CounterFieldNotInitializedException` when the counter field is
