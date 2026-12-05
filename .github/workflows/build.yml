@@ -21,8 +21,11 @@ jobs:
 
       # `mvn verify` runs the full quality gate (issue 33): the test suite, the JaCoCo
       # branch-coverage thresholds and the SpotBugs static-analysis check.
+      # The build runs through the Maven Wrapper (issue 34), so CI uses exactly the
+      # Maven version pinned in .mvn/wrapper/maven-wrapper.properties - the same one
+      # a local build uses.
       - name: Build and test
-        run: mvn -B verify
+        run: ./mvnw -B verify
 
       # The JaCoCo HTML/XML report is generated before the coverage gate runs, so it
       # exists (and is published) even when the gate itself fails the build.
@@ -35,7 +38,13 @@ jobs:
           if-no-files-found: warn
 
       - name: Build Javadoc (issue 31)
-        run: mvn -B -DskipTests javadoc:javadoc
+        run: ./mvnw -B -DskipTests javadoc:javadoc
+
+      # Reproducible-build gate (issue 34): two clean builds of the same commit must
+      # produce a byte-identical JAR (fixed archive timestamps via
+      # project.build.outputTimestamp, pinned toolchain versions).
+      - name: Verify the build is reproducible (issue 34)
+        run: scripts/verify-reproducible-build.sh
 
       - name: Verify LICENSE and NOTICE are packaged in the JAR (issue 32)
         run: |

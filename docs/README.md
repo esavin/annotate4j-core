@@ -15,7 +15,10 @@ generic loader reads such annotated structures from a stream into Java objects.
 
 Build: Maven, single jar module — `pom.xml` declares `groupId` `annotate4j`, `artifactId`
 `annotate4j-core`, `version` `1.0`, Java release `21` (`maven.compiler.release`),
-TestNG `7.9.0` (test scope); `maven-surefire-plugin` is pinned to `3.2.5`.
+TestNG `7.9.0` (test scope). All build plugins are pinned to explicit versions in
+`pom.xml`, the Maven version is pinned by the Maven Wrapper (`./mvnw`), and the JAR is
+byte-reproducible via `project.build.outputTimestamp` — see
+[Reproducible Build and Pinned Toolchain](./build-reproducibility.md) (issue 34).
 Tests live under `src/test/java`.
 
 Java packages (all under the `annotate4j.core` root package):

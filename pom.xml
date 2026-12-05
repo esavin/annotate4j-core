@@ -31,6 +31,10 @@
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- Reproducible builds (issue 34): a fixed timestamp for all archive entries,
+             so two clean builds of the same commit produce a byte-identical JAR
+             (verified by scripts/verify-reproducible-build.sh). -->
+        <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
     </properties>
 
     <dependencies>
@@ -60,6 +64,62 @@
             </resource>
         </resources>
         <plugins>
+            <!-- Pinned toolchain versions (issue 34): every plugin the build uses is
+                 declared with an explicit version, so the build does not depend on the
+                 Maven/JDK defaults of the local machine or the CI image. The Maven
+                 version itself is pinned by the Maven Wrapper (./mvnw) and enforced
+                 together with the JDK requirement by maven-enforcer-plugin below.
+                 Updates are performed deliberately, one plugin at a time, with a
+                 changelog review - see docs/build-reproducibility.md. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.7.0</version>
+                <executions>
+                    <execution>
+                        <id>enforce-toolchain</id>
+                        <phase>validate</phase>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <!-- JDK 21 or newer: sources are compiled with
+                                     maven.compiler.release=21. -->
+                                <requireJavaVersion>
+                                    <version>[21,)</version>
+                                </requireJavaVersion>
+                                <!-- Maven 3.9.6+ (the wrapper pins 3.9.12 exactly);
+                                     required for reproducible-archive support and the
+                                     pinned plugin versions. -->
+                                <requireMavenVersion>
+                                    <version>[3.9.6,)</version>
+                                </requireMavenVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <version>3.5.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.5.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.16.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.5.1</version>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
