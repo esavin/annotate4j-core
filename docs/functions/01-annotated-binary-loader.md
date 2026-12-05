@@ -86,10 +86,14 @@ injects the values through the JavaBean setters.
   several injection declarations; the loader resolves a single `@Inject` and expands
   `InjectContainer.value()` (`Inject[] value()`,
   `src/main/java/annotate4j/core/bin/annotation/InjectContainer.java`), so multiple values are
-  collected and injected for the same field. The injection map is scoped per loader subtree:
-  every clone created for a nested structure or a switched inheritor receives a copy of the
-  map, so values added deep in the tree stay visible to that subtree's descendants but do not
-  leak back to ancestors or sideways into sibling subtrees (issue 13).
+  collected and injected for the same field. An injected value propagates to descendants at
+  any depth without a repeated `Inject` declaration: the injection flag of a nested loader is
+  initialized once from the inherited context and stays active for every field of that
+  structure (issue 22 — previously the flag was reset per field, so the context was lost one
+  nesting level below the `Inject` declaration). The injection map is scoped per loader
+  subtree: every clone created for a nested structure or a switched inheritor receives a copy
+  of the map, so values added deep in the tree stay visible to that subtree's descendants but
+  do not leak back to ancestors or sideways into sibling subtrees (issue 13).
 - Injection is best-effort on the receiving side: `InputStreamLoader.injectVariable` resolves
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation), and a key with no matching setter on the

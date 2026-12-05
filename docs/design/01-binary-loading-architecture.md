@@ -381,7 +381,13 @@ first, then by scanning the one-argument setters of that name for an assignable 
 (primitive parameters are compared boxed), preferring the most specific match — so a
 `setX(List)` accepts an `ArrayList` or a `LinkedList` value (issue 13).
 `isNeedInjection` on `GenericLoader` makes every cloned loader re-inject the map into newly
-created nested instances, so a value read once at the top is available deep in the tree. The map
+created nested instances, so a value read once at the top is available deep in the tree.
+`InputStreamLoader.load()` initializes the flag once per structure from the inherited context
+(`injectedVariable != null && !injectedVariable.isEmpty()`) and keeps it set after the first
+value is added — it is NOT reset per field, so the context survives fields without their own
+`@Inject` and reaches descendants at any depth (issue 22 — previously the per-field reset lost
+the flag on the first field of a child structure, and deeper descendants were created without
+`injectVariable(...)` being called on them). The map
 itself is scoped per loader subtree (issue 13): `GenericLoader.clone()` hands each clone a copy
 (`new HashMap<>(injectedVariable)`), so values a nested structure adds while loading stay visible
 to its own descendants but do not leak back to the parent loader or sideways into sibling

@@ -148,10 +148,17 @@ public class InputStreamLoader extends GenericLoader {
 
         Field[] fields = FieldsBuilder.buildFields(instance, parent);
 
+        // the injection flag is initialized ONCE from the inherited context (the
+        // injectedVariable map copied by clone()) and stays true after the first value is
+        // added below: resetting it per field lost the context before the nested fields of
+        // a child structure, so deeper descendants were created without the values the
+        // ancestors had injected (issue 22). The per-subtree scoping of the values
+        // themselves is unchanged — clone() still hands every child a copy of the map.
+        isNeedInjection = injectedVariable != null && !injectedVariable.isEmpty();
+
         for (int i = 0; i < fields.length; i++) {
             Field f = fields[i];
 
-            isNeedInjection = false;
             List<Inject> injects = new ArrayList<>();
 
             Inject singleInject = AnnotationHelper.getAnnotationOrNull(f, Inject.class);
