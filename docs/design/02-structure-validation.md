@@ -117,7 +117,14 @@ array component type, or the declared type of an ordinary field) are resolved th
 `TypeGraphWalker.nestedTypes(Field)` (issue 19), which applies the shared
 `GenericTypeResolver` rules (issue 18 — only a direct class type argument resolves; a raw,
 nested, wildcard or type-variable generic is rejected with `UnsupportedTypeException` naming
-the class, the field and the actual unsupported `Type`). Each resolved node is checked
+the class, the field and the actual unsupported `Type`). A resolved node whose type is
+itself an array is rejected up front with `UnsupportedTypeException` (issue 20): an array
+can never be a container entry — the loader reads container entries through
+`readContainerEntry` / `readClassInstance`, which can not instantiate array classes, and
+the dumper rejects the same shapes — so an array whose component is itself an array
+(`int[][]`, `Item[][]`) and a `List`/`Map` element, key or value type that is an array
+(`List<int[]>`, `Map<String, int[]>`) never reach the supported-set check (where the
+primitive array classes would wrongly accept them). Each remaining resolved node is checked
 against the supported set and anything else is validated recursively, with the node's
 `EdgeKind` deciding whether the edge is a container edge (a base case) or a mandatory
 structure edge. The container branches match the

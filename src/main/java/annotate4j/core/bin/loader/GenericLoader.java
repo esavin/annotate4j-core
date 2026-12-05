@@ -189,6 +189,22 @@ public abstract class GenericLoader implements Loader, Cloneable {
         Class elementType = f.getType().getComponentType();
         Object obj;
 
+        if (elementType.isPrimitive()
+                && !elementType.equals(int.class) && !elementType.equals(byte.class)
+                && !elementType.equals(short.class) && !elementType.equals(long.class)) {
+            // issue 20: only byte/short/int/long primitive arrays have a stream
+            // representation (the same support matrix as the dumper's
+            // OutputStreamBuilder.writeArray) — reject boolean/char/float/double arrays
+            // here, in both the sized and the until-EOF mode, instead of falling through
+            // to the generic object-array branch, where the (Object[]) cast of a
+            // primitive array threw an unchecked ClassCastException
+            throw new FieldReadException("Can not read field " + f.getName() + ", type: "
+                    + f.getType().getTypeName() + " of class " + instance.getClass().getName()
+                    + ": arrays of " + elementType.getName() + " are not supported"
+                    + " (only byte, short, int and long primitive arrays have a stream"
+                    + " representation)");
+        }
+
         if (spec.mode() == ContainerReadMode.UNTIL_EOF) {
             // @ContainerSize(untilEof = true): read elements until the end of the stream
             obj = readArrayUntilEof(f, elementType);
@@ -971,6 +987,14 @@ public abstract class GenericLoader implements Loader, Cloneable {
 
         } else if (clazz.equals(String.class)) {
             o = readNullTerminatedString((byte) 0);
+        } else if (clazz.isArray()) {
+            // issue 20: an array can never be a container entry — nested arrays have no
+            // stream representation (the dumper rejects the same shape in
+            // OutputStreamBuilder.writeContainerElement); reject loudly instead of
+            // routing the array class to readClassInstance, which can not instantiate it
+            throw new FieldReadException("Can not read array element of type "
+                    + clazz.getTypeName() + " for field " + f.getName() + " in class "
+                    + instance.getClass().getName() + ": nested arrays are not supported");
         } else {
             o = readClassInstance(clazz);
         }

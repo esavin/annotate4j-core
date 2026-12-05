@@ -147,6 +147,20 @@ public class SupportedTypeValidator implements Validator {
                 // UnsupportedTypeException (issue 18)
                 for (TypeGraphWalker.Node nested : TypeGraphWalker.nestedTypes(field)) {
                     Class<?> nestedType = nested.getType();
+                    if (nestedType.isArray()) {
+                        // issue 20: an array can never be a container entry — the loader
+                        // reads container entries through readContainerEntry /
+                        // readClassInstance, which can not instantiate array classes, and
+                        // the dumper rejects the same shapes
+                        // (OutputStreamBuilder.writeContainerElement). This covers an
+                        // array whose component is itself an array (int[][], Item[][]) and
+                        // a List/Map element, key or value type that is an array
+                        // (List<int[]>, Map<String, int[]>); the primitive array classes
+                        // in the supported-type set apply to whole fields only, never to
+                        // container entries.
+                        throw new UnsupportedTypeException(clazz.getName(), field.getName(),
+                                nestedType.getTypeName());
+                    }
                     if (supportedClasses.contains(nestedType)) {
                         continue;
                     }

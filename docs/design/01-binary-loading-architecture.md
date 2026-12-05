@@ -275,10 +275,21 @@ validator rejects such structures up front with `MissingContainerSizeException`)
 `readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
 `FieldReadException` before any array is allocated, and handles the `UNTIL_EOF` mode by
 collecting elements into a growable buffer that is converted to the array type afterwards, so
-until-EOF reading works uniformly for arrays, lists and maps. A `String[]` array is read
+until-EOF reading works uniformly for arrays, lists and maps. Before the mode branch
+`readArray` rejects a primitive component type other than `byte`/`short`/`int`/`long` with a
+`FieldReadException` in both modes (issue 20 — `boolean`/`char`/`float`/`double` arrays have
+no stream representation, the same support matrix as the dumper's `writeArray`; previously a
+sized array of those types fell through to the generic object-array branch, where the
+`(Object[]) Array.newInstance(...)` cast of a primitive array threw an unchecked
+`ClassCastException`). A `String[]` array is read
 element by element through `readContainerEntry` (each element null-terminated), exactly like
 the elements of a `List<String>`; an array of a nested annotated class is read through the
 same `readContainerEntry`, which falls through to `readClassInstance` for each element.
+`readContainerEntry` itself rejects an array class in the entry position with a
+`FieldReadException` ("nested arrays are not supported", issue 20) instead of routing it to
+`readClassInstance`, which can not instantiate array classes — so a nested array such as the
+`int[]` element of an `int[][]` field or of a `List<int[]>` fails with a managed checked
+exception in both the sized and the until-EOF mode.
 
 End-of-stream semantics (issue 14): `InputStreamLoader` wraps the input stream in a
 `CountingInputStream` (src/main/java/annotate4j/core/bin/loader/CountingInputStream.java) that

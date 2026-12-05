@@ -29,6 +29,14 @@ is reported as a `ValidationException` subtype from
   wildcard such as `List<? extends Number>` and a type variable such as `List<T>` are
   rejected with `UnsupportedTypeException` naming the declaring class, the field and the
   actual unsupported `Type` — never with an unchecked `ClassCastException`.
+  An array type can never be a container entry (issue 20): an array whose component is
+  itself an array (`int[][]`, `Item[][]`) and a `List`/`Map` whose element, key or value
+  type is an array (`List<int[]>`, `Map<String, int[]>`) are rejected with
+  `UnsupportedTypeException` naming the declaring class, the field and the array type,
+  because the loader reads container entries through `readContainerEntry` /
+  `readClassInstance`, which can not instantiate array classes — the same shapes the
+  dumper rejects. Arrays of `boolean`/`char`/`float`/`double` stay rejected (their
+  component type is not supported), matching the dumper's support matrix.
   A type graph cycle made only of mandatory edges — nested-structure fields, which are read
   unconditionally (there is no presence marker for nullable links), and superclass links —
   has no base case, so loading such a structure would never terminate: it is rejected with
@@ -117,6 +125,7 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/GenericTypeResolutionValidationTest.java - TestNG test: raw/nested/wildcard/type-variable container generics are rejected with `UnsupportedTypeException` through `ValidatorImpl` (issue 18)
 - src/test/java/annotate4j/core/tests/validation/NestedContainerTraversalValidationTest.java - TestNG test: missing accessors and duplicate indexes in `Map`/array nested types are detected before reading, nested `FieldOrder` scopes stay independent, cyclic container types terminate, failed validations repeat (issue 19)
 - src/test/java/annotate4j/core/tests/validation/ContainerSizeDeclarationValidationTest.java - TestNG test: the `@ContainerSize` declaration rules — zero is a valid fixed size, values below -1, fixed+counter combinations and a misplaced corrector are rejected (issue 16)
+- src/test/java/annotate4j/core/tests/validation/UnsupportedArrayFormValidationTest.java - TestNG test: arrays as container entries (`int[][]`, `Item[][]`, `List<int[]>`, `Map<String, int[]>`) and `boolean`/`char`/`float`/`double` arrays are rejected, supported primitive and nested-class arrays stay accepted (issue 20)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
 ### Related Functions

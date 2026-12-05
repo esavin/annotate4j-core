@@ -40,7 +40,9 @@ structure read with the loader can be written back in the same layout.
   are rejected with `FieldWriteException` instead of being silently written as zero bytes:
   arrays of `boolean`/`char`/`float`/`double`, and arrays as container elements (nested
   arrays such as `Item[][]` or `List<Item[]>` — the loader can not instantiate array
-  classes).
+  classes). The validator and the loader reject the same shapes (issue 20:
+  `UnsupportedTypeException` at validation, a managed `FieldReadException` at load), so the
+  support matrix is identical on all three sides.
 - `List` elements are written recursively; `String` elements directly (as ISO-8859-1 bytes plus
   the `0` terminator, because the loader reads string entries as null-terminated) and bare
   `Byte`/`Short`/`Integer`/`Long` elements directly (in the byte order of the container

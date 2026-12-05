@@ -21,7 +21,12 @@ injects the values through the JavaBean setters.
   field's `LittleEndian` annotation, big-endian by default), `String[]` arrays
   (each element read as a null-terminated string, mirroring the dumper) and arrays of
   nested annotated classes (each element read as a nested class instance, mirroring the
-  dumper), and `List<T>`
+  dumper). Array forms with no stream representation — `boolean`/`char`/`float`/`double`
+  arrays and arrays as container entries (nested arrays such as `int[][]` or
+  `List<int[]>`) — are rejected with a managed `FieldReadException` naming the class, the
+  field and the array type, in both the sized and the until-EOF mode (issue 20, the same
+  support matrix as the dumper and the validator), never with an unchecked
+  `ClassCastException`. `List<T>`
   containers, whose size comes from
   the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
   `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or
@@ -220,7 +225,11 @@ field, so a `LittleEndian` annotation on the map field applies to numeric keys a
 `readList` follows the same "fill the existing list, set only when newly created" pattern. Inside
 a container, `readContainerEntry` handles numeric scalars, `String.class` (delegating to the
 private `readNullTerminatedString(byte terminator)` with terminator `0`, which reads bytes until
-the terminator and decodes them as ISO-8859-1), and otherwise nested annotated classes.
+the terminator and decodes them as ISO-8859-1), and otherwise nested annotated classes. An
+array class in the entry position (a nested array such as the `int[]` element of an `int[][]`
+field or of a `List<int[]>`) is rejected with a `FieldReadException` ("nested arrays are not
+supported", issue 20) instead of being routed to `readClassInstance`, which can not
+instantiate array classes.
 
 String reading lives in `GenericLoader.readString(Field f)`: both annotations are resolved with
 `AnnotationHelper.getAnnotationOrNull` (`StringTerminator.class` and `ContainerSize.class`), then
@@ -290,7 +299,12 @@ naming the field and the `untilEof` alternative (previously it silently returned
 arrays fail with a misleading size message). `readArray` rejects a size greater than
 `Integer.MAX_VALUE` with a `FieldReadException` before allocating; in the `UNTIL_EOF` mode
 it instead collects the elements in a growable buffer and converts them to the array type, so
-until-EOF reading works uniformly for arrays, lists and maps. A failure to invoke the counter
+until-EOF reading works uniformly for arrays, lists and maps. Before the mode branch
+`readArray` also rejects a primitive component type other than `byte`/`short`/`int`/`long`
+(`boolean`/`char`/`float`/`double` arrays have no stream representation, issue 20) with a
+`FieldReadException` in both modes — previously a sized array of those types fell through to
+the generic object-array branch, where the `(Object[]) Array.newInstance(...)` cast of a
+primitive array threw an unchecked `ClassCastException`. A failure to invoke the counter
 getter is wrapped in `FieldReadException("Can not invoke getter ...")`; a missing getter still
 raises `WrongContainerSizeFieldException`.
 
