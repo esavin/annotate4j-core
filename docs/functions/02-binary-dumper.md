@@ -115,6 +115,7 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/annotation/FieldPrefix.java - prefix metadata
 - src/main/java/annotate4j/core/annotation/FieldPostfix.java - postfix metadata
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter lookup
+- src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: the builder rejects a `null` stream in the constructor
 - src/test/java/annotate4j/core/tests/roundtrip/ListElementHookRoundTripTest.java - TestNG test: a two-slot entry (the constant-pool model) occupies two positions through `addListElement` / `writeListElement`, sized and until-EOF alike, and round-trips; the plain dumper rejects the placeholder
 
 ### Related Functions

@@ -197,6 +197,12 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - copies read field values to the inheritor
 - src/test/java/annotate4j/core/tests/loader/PreinitializedContainerContractTest.java - TestNG test: the pre-initialized container contract — in-place append without a setter, immutable containers rejected with a managed `FieldReadException`, a null getter without a setter fails fast, `dump(load(...))` coordination with the issue-06 size check (issue 28)
 
+- src/test/java/annotate4j/core/tests/loader/ClassSwitchInjectionPreservesStreamValuesTest.java - TestNG test: a class switch does not overwrite the values a structure read from the stream, neither a field named like an injected variable nor a root field read after its `@Inject` declaration
+- src/test/java/annotate4j/core/tests/loader/HostileArrayAllocationTest.java - TestNG test: a count of `Integer.MAX_VALUE` taken from the stream is a managed `FieldReadException` for a sized array and for a fixed-size `String`, not an `OutOfMemoryError`
+- src/test/java/annotate4j/core/tests/loader/HostileContainerSizeTest.java - TestNG test: the allocation guards (JVM array-length limit, heap bound) and the optional element limit `setMaxContainerElements` on arrays, lists, maps, a fixed-size `String` and the whole clone tree
+- src/test/java/annotate4j/core/tests/loader/GetContainerSizeBridgeTest.java - TestNG test: the deprecated `getContainerSize(Field)` bridge keeps the earlier semantics for the loader subclass of annotate4j-classfile
+- src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: `OutputStreamBuilder(null)` and the null arguments of `injectVariable` are rejected or skipped without a bare `NullPointerException`
+
 ### Related Functions
 - [Binary Dumper](./02-binary-dumper.md) - the write side of the same annotation model
 - [Structure Validator](./03-structure-validator.md) - validates a class before it is loaded

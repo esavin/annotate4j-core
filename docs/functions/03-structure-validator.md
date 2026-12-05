@@ -186,6 +186,10 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter checks
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract base holding the field
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
+- src/main/java/annotate4j/core/validation/exceptions/InaccessibleStructureClassException.java - a non-public structure class whose accessors the loader or the dumper would have to invoke
+- src/main/java/annotate4j/core/validation/exceptions/MissingContainerSizeSourceException.java - a `@ContainerSize` without any size source
+- src/main/java/annotate4j/core/validation/exceptions/AmbiguousStringSizeException.java - a `String` field with both `@ContainerSize` and `@StringTerminator`
+- src/main/java/annotate4j/core/validation/exceptions/MisplacedUntilEofException.java - an until-EOF container that is not the last thing read from the stream
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG test over annotated sample classes
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
 - src/test/java/annotate4j/core/tests/validation/UntilEofPlacementValidationTest.java - TestNG test: an until-EOF container followed by a field, placed in a nested structure or container element that is not last, or before the fields of a switched subclass is rejected; a chain of last fields, a sized container followed by a trailer and a null `getSubclasses()` result stay accepted
@@ -198,6 +202,11 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/NestedConstructorValidationTest.java - TestNG test: nested types without an accessible no-arg constructor (arg-only, private, non-public class, abstract) are rejected before load for nested fields and container entries; dump validation skips the check; a throwing constructor stays a load-time `FieldReadException` (issue 21)
 - src/test/java/annotate4j/core/tests/validation/PreinitializedContainerValidationTest.java - TestNG test: a `List`/`Map` container field without a setter passes load and dump validation, a scalar field without a setter is still rejected (issue 28)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
+
+- src/test/java/annotate4j/core/tests/validation/NonOrderedFieldValidationTest.java - TestNG test: a helper field without `@FieldOrder` (a `Logger`, a `Date`, a `Throwable`, a `Boolean`, a container) does not fail the validation and the type behind it is not validated, while the same types stay rejected on an ordered field
+- src/test/java/annotate4j/core/tests/validation/NonPublicStructureValidationTest.java - TestNG test: a non-public structure class is rejected as the validated root (load and dump), as a nested type and as a superclass that declares ordered fields; a non-public superclass without ordered fields stays accepted
+- src/test/java/annotate4j/core/tests/validation/ContainerDeclarationAmbiguityValidationTest.java - TestNG test: a `String` field with both `@ContainerSize` and `@StringTerminator` and a `@ContainerSize` without a size source are rejected by the validator, the loader and the dumper; every real size source stays consistent
+- src/test/java/annotate4j/core/tests/validation/MissingOrderedFieldsMessageTest.java - TestNG test: `MissingOrderedFieldsException` carries a message naming the class and the superclass chain
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - consumer of validated structures
