@@ -32,10 +32,17 @@ structure: `getStructureClass()`, `getShortDescription()`, and optional `getLoad
 deprecated predecessor `HasInheritor` with `getInheritor()`/`getInheritors()` still works
 through default bridges),
 `Converter<F, T>` converts between representations
-(`T convert(F from, T to) throws UnsupportedGenericClassesException, ConversionException` —
+(`T convert(F from, T to) throws UnsupportedGenericClassesException, ConvertationException` —
 both checked exceptions live in `annotate4j.core.exceptions`,
-src/main/java/annotate4j/core/exceptions/; `ConversionException` extends the deprecated
-misspelled `ConvertationException`, so old catch blocks keep working) and `StringResolver`
+src/main/java/annotate4j/core/exceptions/). Exception compatibility is deliberately split:
+`ConversionException` (the correctly spelled name) extends the deprecated misspelled
+`ConvertationException`, so old catch blocks keep working when new implementations throw
+`ConversionException` (binary and behavioral compatibility); the interface itself keeps
+declaring the old supertype because narrowing the throws clause would break SOURCE
+compatibility — an overriding method may not widen its throws clause, so legacy
+implementations declaring `throws ConvertationException` would no longer compile. New
+implementations may narrow to `throws ConversionException`. The throws clause may only be
+narrowed to `ConversionException` in a major release. `StringResolver`
 maps an index to a
 `String`. At this commit the core module only declares these interfaces — it contains no
 registry of descriptors and no default loader factory.
