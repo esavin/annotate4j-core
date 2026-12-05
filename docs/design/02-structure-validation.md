@@ -13,7 +13,9 @@ over field types and `HasSubclass` subclasses, and reports every problem as a su
 **File:** src/main/java/annotate4j/core/validation/Validator.java, src/main/java/annotate4j/core/validation/ValidatorImpl.java
 **Purpose:** single method contract and the default chain of validators. The contract is
 split into load and dump validation (issue 21): the loader instantiates every nested type,
-the dumper never does, so the no-arg constructor check is a load-only requirement. The
+the dumper never does, so the no-arg constructor check is a load-only requirement; the
+until-EOF placement check runs in both flavours, because a misplaced container can be
+written but never read back. The
 interface provides `validateForLoad` / `validateForDump` as default methods delegating to
 `validate`, keeping third-party `Validator` implementations source-compatible.
 **API / Interface:**
@@ -44,6 +46,9 @@ public interface Validator {
         new SupportedTypeValidator(true).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
+        // an until-EOF container that is not the last thing on the stream can be written
+        // but never read back: rejected for load and dump alike
+        new UntilEofPlacementValidator().validate(clazz);
     }
 
     @Override
@@ -53,6 +58,7 @@ public interface Validator {
         new SupportedTypeValidator(false).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
+        new UntilEofPlacementValidator().validate(clazz);
     }
 ```
 
@@ -91,6 +97,7 @@ the validation of a structure carrying such a helper field with an
 ```java
     public void walk(Class<?> root) throws ValidationException
     public static List<Node> nestedTypes(Field field) throws UnsupportedTypeException
+    static Collection<Class<?>> subclassesOf(Class<?> node) throws ValidationException
 ```
 `nestedTypes` resolves `List`/`Map` type arguments through the shared `GenericTypeResolver`
 rules (issue 18) and rejects a raw, nested, wildcard or type-variable generic with
@@ -100,7 +107,11 @@ per-hierarchy state (the `FieldOrder` index scopes of `DuplicateFieldOrderIndexV
 can derive a node's scope from its superclass; the visitor returns `false` to prune the
 traversal below a node. `HasSubclass` subclasses are enumerated by instantiating the
 implementation, reporting a missing/inaccessible/throwing no-arg constructor as
-`ValidationInstantiationException` / `ValidationIllegalAccessException`.
+`ValidationInstantiationException` / `ValidationIllegalAccessException`. The enumeration is
+the shared `TypeGraphWalker.subclassesOf(Class)`, which `SupportedTypeValidator` and
+`UntilEofPlacementValidator` use as well: it keeps that failure reporting and treats a
+`null` collection from `getSubclasses()` as "no subclasses" — it used to surface as a
+`NullPointerException`.
 
 ### SupportedTypeValidator
 **File:** src/main/java/annotate4j/core/validation/SupportedTypeValidator.java
@@ -194,8 +205,8 @@ a concrete `List`/`Map` subtype is rejected up front by `isUnsupportedContainerS
 with `UnsupportedTypeException` naming the declaring class, the field and the type
 (issue 05). A class whose hierarchy has no
 `FieldOrder`-annotated field fails with `MissingOrderedFieldsException`. When the class directly
-implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each class from
-`getSubclasses()` is instantiated and checked with
+implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each class enumerated by
+`TypeGraphWalker.subclassesOf(clazz)` is instantiated and checked with
 `clazz.isInstance(obj)`, failing with `InheritanceException` if it is not in the hierarchy.
 When `checkNoArgConstructors` is set (load validation, issue 21), every resolved nested
 type that passes the structure recursion — a nested structure field, a `List`/`Map` entry,
@@ -337,6 +348,38 @@ This method is documented in the class Javadoc as the extension point for custom
   ignores the declared size, while the dumper enforces that size, so the pair has no single
   well-defined meaning.
 
+### UntilEofPlacementValidator
+**File:** src/main/java/annotate4j/core/validation/UntilEofPlacementValidator.java
+**Purpose:** reject an `@ContainerSize(untilEof = true)` container that can not be the last
+thing an instance reads from the stream. Such a container has no size and consumes
+everything up to the end of the stream, so whatever is read after it always fails with an
+unexpected end of stream and `load(dump(x))` can never succeed — although every per-field
+and per-class check passes, because the problem lies in the placement. The validator runs
+in both `ValidatorImpl` flavours.
+**API / Interface:**
+```java
+    @Override
+    public void validate(Class clazz) throws ValidationException {
+        new Run().checkMisplaced(clazz, new HashSet<Class<?>>());
+    }
+```
+`checkMisplaced(Class, Set)` walks the ordered fields of a class hierarchy in
+`FieldOrder` sequence and the nested structures that end it, and recurses into the
+`HasSubclass` subclasses. Three placements are rejected with `MisplacedUntilEofException`:
+an until-EOF container that is not the last ordered field of its hierarchy; the same when
+the structure is switchable and `continuationReadsFields` finds a listed subclass that
+declares ordered fields of its own (they are read after the switch); and a nested structure
+that reaches an until-EOF container while not being the last structure-typed field of its
+parent — through a container edge or a non-last field. Reachability is decided by
+`reachesEof(Class)`: true when the hierarchy of the class declares an until-EOF container or
+a nested type of it does. Its memo is written only for a final result — a cycle cut in the
+type graph yields a provisional `false` that is not memoized, since the cut edge could have
+changed it — so recursive types terminate and a container hidden behind a cycle is still
+found. A nested structure ending with an until-EOF container is legal when it is the last
+field of its parent, which is the last field of its own parent, and so on up to the
+validated root: the chain of last fields is what makes it the last thing on the stream. All
+mutable state lives in the per-call `Run`, so a validator instance is reusable.
+
 ### Exception hierarchy
 **File:** src/main/java/annotate4j/core/validation/exceptions/
 `ValidationException` is the base; siblings include `UnsupportedTypeException`,
@@ -351,10 +394,17 @@ This method is documented in the class Javadoc as the extension point for custom
 (a non-public structure class whose accessors the loader or the dumper would have to invoke),
 `MissingContainerSizeSourceException` (a `@ContainerSize` without any size source) and
 `AmbiguousStringSizeException` (a `String` field with both `@ContainerSize` and
-`@StringTerminator`).
+`@StringTerminator`) and `MisplacedUntilEofException` (an until-EOF container that is not
+the last thing read from the stream).
 
 ## Design Decisions
 
+- **Until-EOF containers must be last** — `@ContainerSize(untilEof = true)` consumes
+  everything up to the end of the stream, so it has exactly one legal position: the last
+  thing a structure reads. Every other placement can be written but never read back, which
+  is a property of the placement rather than of any single field, so no per-field check can
+  see it; `UntilEofPlacementValidator` decides it with a path-aware walk and a memoized
+  reachability query. The rule is checked for load and dump validation alike.
 - **Static validation, dynamic runtime** — the loader/dumper assume valid metadata; the
   validators move those mistakes to a pre-flight check with descriptive exceptions.
 - **Visitor + composite** — `ValidatorImpl` chains independent validators, while
@@ -408,12 +458,14 @@ This method is documented in the class Javadoc as the extension point for custom
 - src/main/java/annotate4j/core/validation/SupportedTypeValidator.java - supported type traversal
 - src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - index uniqueness
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - field visitor
+- src/main/java/annotate4j/core/validation/UntilEofPlacementValidator.java - until-EOF placement checks (load and dump validation)
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract field validator base
 - src/main/java/annotate4j/core/validation/SetterValidator.java - setter presence/visibility
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter presence/visibility/type
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size metadata
 - src/main/java/annotate4j/core/validation/exceptions/WrongContainerSizeTypeException.java - non-numeric container size type/getter
 - src/main/java/annotate4j/core/validation/exceptions/MandatoryRecursionException.java - mandatory type-graph cycle without a base case
+- src/main/java/annotate4j/core/validation/exceptions/MisplacedUntilEofException.java - an until-EOF container that is not the last thing read from the stream
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/main/java/annotate4j/core/validation/exceptions/ValidationInstantiationException.java - instantiation failure
 - src/main/java/annotate4j/core/validation/exceptions/ValidationIllegalAccessException.java - access failure

@@ -3,7 +3,6 @@ package annotate4j.core.validation;
 import annotate4j.core.HasSubclass;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
-import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
 
 import java.lang.reflect.Constructor;
@@ -324,34 +323,26 @@ public class SupportedTypeValidator implements Validator {
                 }
             }
 
-            if (ReflectionHelper.isDirectImplementsOrExtends(clazz, HasSubclass.class)) {
-                HasSubclass<Class> hs;
-                try {
-                    hs = (HasSubclass<Class>) clazz.getDeclaredConstructor().newInstance();
-                } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
-                    // no no-arg constructor, an abstract class/interface, or the constructor threw
-                    throw new ValidationInstantiationException(clazz, e);
-                } catch (IllegalAccessException e) {
-                    throw new ValidationIllegalAccessException(clazz, e);
-                }
-                for (Class c : hs.getSubclasses()) {
-                    if (!supportedClasses.contains(c)) {
-                        try {
-                            Object obj = c.getDeclaredConstructor().newInstance();
-                            if (!clazz.isInstance(obj)) {
-                                throw new InheritanceException(c, clazz);
-                            }
-                        } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
-                            // no no-arg constructor, an abstract class/interface, or the constructor threw
-                            throw new ValidationInstantiationException(c, e);
-                        } catch (IllegalAccessException e) {
-                            throw new ValidationIllegalAccessException(c, e);
+            // the alternates are enumerated by the shared helper, which reports a
+            // missing/inaccessible/throwing no-arg constructor of the implementation the
+            // same way this validator did before (and tolerates a null collection)
+            for (Class c : TypeGraphWalker.subclassesOf(clazz)) {
+                if (!supportedClasses.contains(c)) {
+                    try {
+                        Object obj = c.getDeclaredConstructor().newInstance();
+                        if (!clazz.isInstance(obj)) {
+                            throw new InheritanceException(c, clazz);
                         }
-                        if (log.isLoggable(Level.FINE)) {
-                            log.fine("processing class: " + c.getName() + " from StructureSwitch " + clazz.getName());
-                        }
-                        validate(c, false);
+                    } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
+                        // no no-arg constructor, an abstract class/interface, or the constructor threw
+                        throw new ValidationInstantiationException(c, e);
+                    } catch (IllegalAccessException e) {
+                        throw new ValidationIllegalAccessException(c, e);
                     }
+                    if (log.isLoggable(Level.FINE)) {
+                        log.fine("processing class: " + c.getName() + " from StructureSwitch " + clazz.getName());
+                    }
+                    validate(c, false);
                 }
             }
 

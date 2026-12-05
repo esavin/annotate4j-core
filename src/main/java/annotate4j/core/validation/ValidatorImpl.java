@@ -18,6 +18,9 @@ public class ValidatorImpl implements Validator {
         new SupportedTypeValidator(true).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
+        // an until-EOF container that is not the last thing on the stream can be written
+        // but never read back: rejected for load and dump alike
+        new UntilEofPlacementValidator().validate(clazz);
     }
 
     @Override
@@ -27,5 +30,6 @@ public class ValidatorImpl implements Validator {
         new SupportedTypeValidator(false).validate(clazz);
         new DuplicateFieldOrderIndexValidator().validate(clazz);
         new OrderedFieldValidator().validate(clazz);
+        new UntilEofPlacementValidator().validate(clazz);
     }
 }

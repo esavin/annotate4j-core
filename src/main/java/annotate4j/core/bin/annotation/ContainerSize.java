@@ -78,6 +78,10 @@ public @interface ContainerSize {
     /**
      * Read the container until the end of the stream instead of using a fixed or
      * counter-based size. Can not be combined with {@link #value()} or {@link #fieldName()}.
+     * The container must be the last thing the structure reads from the stream - the ordered
+     * field with the greatest index of its class, with nothing read after the structure
+     * itself - otherwise the fields that follow can never be read; the validator rejects a
+     * misplaced until-EOF container.
      *
      * @return true when the container is read until end of stream
      */

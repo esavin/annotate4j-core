@@ -139,6 +139,10 @@ up front:
   differs from `@ContainerSize` is rejected before the first byte of the field.
 - Strings are byte-oriented ISO-8859-1 (one byte per char): characters above U+00FF are
   rejected by the dumper, and a terminated string can not contain its terminator byte.
+- `@ContainerSize(untilEof = true)` reads everything up to the end of the stream, so such a
+  container must be the last thing a structure reads: its highest-numbered field, with
+  nothing read after the structure itself. Any other placement can be written but never
+  read back, and the validator rejects it.
 - `@FieldPrefix`/`@FieldPostfix` literals are written by the dumper and consumed and
   verified by the loader, so prefixed fields round-trip; a mismatching literal in the
   stream fails the load.

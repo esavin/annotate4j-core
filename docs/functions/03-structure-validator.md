@@ -11,7 +11,8 @@ is reported as a `ValidationException` subtype from
 ## Key Features
 
 - Entry point `ValidatorImpl.validate(Class clazz)` runs `SupportedTypeValidator`,
-  `DuplicateFieldOrderIndexValidator` and `OrderedFieldValidator` in that order. Validation
+  `DuplicateFieldOrderIndexValidator`, `OrderedFieldValidator` and
+  `UntilEofPlacementValidator` in that order. Validation
   is split into load and dump flavours (issue 21): `Validator.validateForLoad` (which
   `ValidatorImpl.validate` delegates to, keeping the strictest contract) additionally
   requires every nested type the loader would instantiate — a nested structure field, a
@@ -110,6 +111,19 @@ is reported as a `ValidationException` subtype from
   validation contracts; the setter is needed only when the getter returns `null` at load
   time, which the loader reports with a managed `FieldReadException` before reading the
   container. Every other field type still requires a setter.
+- `UntilEofPlacementValidator` — an `@ContainerSize(untilEof = true)` container has no
+  size: it consumes everything up to the end of the stream, so it can only be the last
+  thing a structure reads. A placement where something is still read after it can never be
+  loaded — the structure dumps fine and `load(dump(x))` fails with an unexpected end of
+  stream — and is rejected with `MisplacedUntilEofException` naming the class, the field
+  and what is never read: an until-EOF container that is not the ordered field with the
+  greatest `FieldOrder.index()` of its hierarchy; the same through a class switch, when a
+  `HasSubclass` structure ends with an until-EOF container and a subclass declares ordered
+  fields of its own; and an until-EOF container inside a nested structure that is not the
+  last field of its parent, or inside a container element type. A nested structure ending
+  with an until-EOF container is legal when it is the last field of its parent, which is
+  the last field of its own parent, and so on up to the validated root. The rule holds for
+  load and dump validation alike.
 - `ContainerValidator` — checks `ContainerSize` metadata:
   `MissingContainerSizeException` when a container field (`List`, `Map` or array) carries no
   `ContainerSize` annotation at all (issue 14 — the number of elements is unknown, so the
@@ -164,6 +178,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/SupportedTypeValidator.java - supported type traversal
 - src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - duplicate index detection
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - per-field visiting
+- src/main/java/annotate4j/core/validation/UntilEofPlacementValidator.java - until-EOF placement checks
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size checks
 - src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the dumper (issue 16)
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - generic container type argument resolution rules shared with the loader (issue 18)
@@ -173,6 +188,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/exceptions/ValidationException.java - base exception
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG test over annotated sample classes
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
+- src/test/java/annotate4j/core/tests/validation/UntilEofPlacementValidationTest.java - TestNG test: an until-EOF container followed by a field, placed in a nested structure or container element that is not last, or before the fields of a switched subclass is rejected; a chain of last fields, a sized container followed by a trailer and a null `getSubclasses()` result stay accepted
 - src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
 - src/test/java/annotate4j/core/tests/validation/ConcreteCollectionTypeValidationTest.java - TestNG test: concrete container subtypes (`ArrayList`, `LinkedList`, `HashMap`, user subtypes) are rejected, exact `List`/`Map` stay accepted (issue 05)
 - src/test/java/annotate4j/core/tests/validation/GenericTypeResolutionValidationTest.java - TestNG test: raw/nested/wildcard/type-variable container generics are rejected with `UnsupportedTypeException` through `ValidatorImpl` (issue 18)

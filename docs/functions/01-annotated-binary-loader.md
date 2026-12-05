@@ -50,7 +50,9 @@ injects the values through the JavaBean setters.
   two elements is the normal termination; an end of stream in the middle of an element means
   the stream is truncated and fails the load with a `FieldReadException` naming the container
   field ("Truncated stream: ..."), instead of silently accepting a partial last element
-  (issue 14). The boundary decision is exact: the loader counts the bytes consumed from the
+  (issue 14). An until-EOF container must be the last thing the structure reads: whatever
+  follows it can never be read, so the validator rejects every other placement
+  (`MisplacedUntilEofException`). The boundary decision is exact: the loader counts the bytes consumed from the
   stream, so even a scalar element cut in half (e.g. two bytes of an `int`) is detected.
 - An until-EOF element (or map pair) that is read successfully but consumes no bytes fails
   the load fast with a `FieldReadException` ("... consumed no bytes: ...") before it is added

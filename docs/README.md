@@ -52,8 +52,9 @@ Java packages (all under the `annotate4j.core` root package):
   read/write exceptions. Files: `src/main/java/annotate4j/core/bin/`.
 - `annotate4j.core.validation` — structure validation of annotated classes:
   `Validator`, `ValidatorImpl`, `SupportedTypeValidator`, `DuplicateFieldOrderIndexValidator`,
-  `OrderedFieldValidator`, `ContainerValidator`, `SetterValidator`, `GetterValidator`,
-  `FieldValidator`, plus `annotate4j.core.validation.exceptions`.
+  `OrderedFieldValidator`, `UntilEofPlacementValidator`, `ContainerValidator`,
+  `SetterValidator`, `GetterValidator`, `FieldValidator`, the shared `TypeGraphWalker`,
+  plus `annotate4j.core.validation.exceptions`.
   Files: `src/main/java/annotate4j/core/validation/`.
 - `annotate4j.core.worker` — generic worker interfaces `Worker`, `IdentityMapWorker`,
   `ToStringWorker`. Files: `src/main/java/annotate4j/core/worker/`.
@@ -103,5 +104,5 @@ In short:
 > `4a4ea10626f2` ("fix import in test") and verified against the tree at that commit on
 > 2026-12-04; since then it is maintained manually together with the code.
 
-*Last updated: 2026-12-05*
+*Last updated: 2026-12-06*
 *Areas: annotate4j-core*

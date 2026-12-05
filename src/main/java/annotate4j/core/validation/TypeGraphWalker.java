@@ -13,6 +13,7 @@ import annotate4j.core.validation.exceptions.ValidationInstantiationException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -159,27 +160,38 @@ public final class TypeGraphWalker {
     }
 
     /**
-     * Walks the classes returned by {@code HasSubclass.getSubclasses()} when the node
-     * directly implements {@code HasSubclass}. The implementation is instantiated to
-     * enumerate the subclasses; a missing/inaccessible/throwing no-arg constructor is
-     * reported as {@code ValidationInstantiationException} /
-     * {@code ValidationIllegalAccessException}, as the validators did before the walker
-     * was extracted.
+     * The {@code HasSubclass.getSubclasses()} alternates of {@code node} when the node
+     * directly implements {@code HasSubclass} (or its deprecated predecessor), an empty
+     * collection otherwise. The implementation is instantiated to enumerate the subclasses;
+     * a missing/inaccessible/throwing no-arg constructor is reported as
+     * {@code ValidationInstantiationException} / {@code ValidationIllegalAccessException},
+     * as the validators did before the walker was extracted.
      */
-    private void walkSubclasses(Class<?> node, Set<Class<?>> visited) throws ValidationException {
+    @SuppressWarnings("unchecked")
+    static Collection<Class<?>> subclassesOf(Class<?> node) throws ValidationException {
         if (!ReflectionHelper.isDirectImplementsOrExtends(node, HasSubclass.class)) {
-            return;
+            return Collections.emptyList();
         }
-        HasSubclass<Class> hs;
+        HasSubclass hs;
         try {
-            hs = (HasSubclass<Class>) node.getDeclaredConstructor().newInstance();
+            hs = (HasSubclass) node.getDeclaredConstructor().newInstance();
         } catch (NoSuchMethodException | InstantiationException | InvocationTargetException e) {
             // no no-arg constructor, an abstract class/interface, or the constructor threw
             throw new ValidationInstantiationException(node, e);
         } catch (IllegalAccessException e) {
             throw new ValidationIllegalAccessException(node, e);
         }
-        for (Class<?> subclass : hs.getSubclasses()) {
+        Collection<Class<?>> subclasses = hs.getSubclasses();
+        // null means "no subclasses"; it used to surface as a NullPointerException
+        return subclasses == null ? Collections.emptyList() : subclasses;
+    }
+
+    /**
+     * Walks the classes returned by {@code HasSubclass.getSubclasses()} when the node
+     * directly implements {@code HasSubclass} (see {@link #subclassesOf(Class)}).
+     */
+    private void walkSubclasses(Class<?> node, Set<Class<?>> visited) throws ValidationException {
+        for (Class<?> subclass : subclassesOf(node)) {
             walk(subclass, visited);
         }
     }

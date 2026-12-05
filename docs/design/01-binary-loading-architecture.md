@@ -63,7 +63,9 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   "not set" marker, a value below -1 is a configuration error), `fieldName()` (a counter
   field, optionally adjusted by `corrector()` — the corrector is only allowed in this
   mode), or `untilEof() = true` (read until the end of the
-  stream, issue 14); a container field without the annotation is rejected by the validator
+  stream, issue 14 — it must be the last thing a structure reads, the validator rejects
+  every other placement with `MisplacedUntilEofException`); a container field without the
+  annotation is rejected by the validator
   (`MissingContainerSizeException`) and fails fast at load time. Exactly one of the three
   sources must be set — an annotation naming none of them is
   `DeclarationProblem.NO_SIZE_SOURCE` — and a `String` field can not combine
@@ -569,7 +571,10 @@ defaults.
   no bytes at all is rejected with a fail-fast `FieldReadException` before it is added
   (issue 01 — such a zero-width element never reaches the end of stream, so the container
   would otherwise grow until the heap is exhausted); progress over a raw `DataInput` is
-  measured by the shared `readByteCount` counter of the loader tree.
+  measured by the shared `readByteCount` counter of the loader tree. Because such a
+  container consumes everything up to the end of the stream, it can only be the last thing
+  a structure reads — the validator rejects any other placement (see
+  [Structure Validation Design](./02-structure-validation.md)).
 - **Bounded nesting instead of an unbounded Java recursion (issue 02)** — every
   nested-structure read is depth-counted against a configurable `maxNestingDepth`
   (default 256), and exceeding it raises the declared checked `FieldReadException` instead
