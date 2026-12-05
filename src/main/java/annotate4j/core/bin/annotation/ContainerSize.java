@@ -25,8 +25,10 @@ import java.lang.annotation.Target;
  * </ul>
  * A container field without this annotation is a configuration error: the validator rejects
  * the structure ({@code MissingContainerSizeException}) and the loader fails fast with a
- * {@code FieldReadException}. {@code untilEof} can not be combined with {@code value()} or
- * {@code fieldName()}, and is not supported for {@code String} fields (a string needs a
+ * {@code FieldReadException}. The three size sources are mutually exclusive, and
+ * {@code corrector()} is only allowed in the counter-based mode (with {@code fieldName()});
+ * a contradictory declaration is rejected by the validator and fails the load/dump fast
+ * (issue 16). {@code untilEof} is not supported for {@code String} fields (a string needs a
  * terminator or a fixed size).
  *
  * @author Eugene Savin
@@ -49,15 +51,21 @@ public @interface ContainerSize {
 
     /**
      * Added to the counter value after the unsigned-byte reinterpretation (see the class
-     * Javadoc); use a negative corrector for "counter minus N" sizes.
+     * Javadoc); use a negative corrector for "counter minus N" sizes. Only allowed in the
+     * counter-based mode (with {@link #fieldName()}): a non-zero corrector combined with a
+     * fixed {@link #value()} or with {@link #untilEof()} is a configuration error
+     * (issue 16).
      *
      * @return the correction added to the counter value
      */
     long corrector() default 0;
 
     /**
-     * A fixed number of elements; the default -1 means "not set", so the size comes from
-     * {@link #fieldName()} or {@link #untilEof()} instead.
+     * A fixed number of elements; every value of 0 or greater — including zero, an empty
+     * container — is a valid fixed size. The default -1 means "not set", so the size comes
+     * from {@link #fieldName()} or {@link #untilEof()} instead; a value below -1 is a
+     * configuration error (issue 16). Can not be combined with {@link #fieldName()} or a
+     * non-zero {@link #corrector()}.
      *
      * @return the fixed number of elements, or -1 when not set
      */

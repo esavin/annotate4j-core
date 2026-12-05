@@ -140,11 +140,18 @@ This method is documented in the class Javadoc as the extension point for custom
 - `ContainerValidator` — validates `ContainerSize`:
   a container field (`List`, `Map` or array) without the annotation raises
   `MissingContainerSizeException` (issue 14 — the element count is unknown, so the structure
-  is not loadable); `untilEof() = true` must not be combined with `value()` or `fieldName()`
-  (`AmbiguousUntilEofException`) and is only allowed on container fields
-  (`UnsupportedTypeException` otherwise);
-  `AmbiguousContainerSizeValueException` if `cs.value() > 0 && !cs.fieldName().isEmpty()`;
-  otherwise it looks the named counter up in `FieldsBuilder.buildFields(clazz)`.
+  is not loadable). The declaration rules themselves come from the shared
+  `ContainerSizeHelper.checkDeclaration` (issue 16 — the same checks drive the loader and
+  the dumper): the mode is resolved by the fact a source is set — `value() == -1` is the
+  reserved "not set" marker, every `value() >= 0` (including zero) is a valid fixed size,
+  `value() < -1` raises `InvalidContainerSizeException`; `untilEof() = true` must not be
+  combined with `value()`, `fieldName()` or `corrector()` (`AmbiguousUntilEofException`)
+  and is only allowed on container fields (`UnsupportedTypeException` otherwise); any
+  fixed value combined with `fieldName()` raises `AmbiguousContainerSizeValueException`;
+  a non-zero `corrector()` with a fixed `value()` raises
+  `InvalidContainerSizeCorrectorException` (the corrector applies only to the
+  counter-based mode). Otherwise (the counter-based mode) it looks the named counter up in
+  `FieldsBuilder.buildFields(clazz)`.
   When a field with that name exists, its type must be numeric
   (`checkForNumberType`) and its `FieldOrder.index()` must not be greater than the container
   field's (`CounterFieldNotInitializedException`). When no such field exists, the validator
@@ -159,6 +166,7 @@ This method is documented in the class Javadoc as the extension point for custom
 `MissingOrderedFieldsException`, `DuplicateFieldOrderIndexException`, `SetterNotFoundException`,
 `GetterNotFoundException`, `InheritanceException`, `AmbiguousContainerSizeValueException`,
 `MissingContainerSizeException`, `AmbiguousUntilEofException`,
+`InvalidContainerSizeException`, `InvalidContainerSizeCorrectorException`,
 `MissingContainerSizeFieldException`, `WrongContainerSizeTypeException`,
 `CounterFieldNotInitializedException`, `MandatoryRecursionException`,
 `ValidationInstantiationException` and

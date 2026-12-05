@@ -9,6 +9,7 @@ import annotate4j.core.bin.annotation.SkipBytes;
 import annotate4j.core.bin.annotation.StringTerminator;
 import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import annotate4j.core.bin.utils.AnnotationHelper;
+import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.FieldsBuilder;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
@@ -564,13 +565,16 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             // configuration error rejected by the validator (MissingContainerSizeException)
             return;
         }
+        // the same declaration rules as GenericLoader.getContainerReadSpec and the
+        // validator (issue 16, see ContainerSizeHelper): an invalid or contradictory
+        // declaration is a configuration error, not a size mismatch, and is rejected
+        // before the first byte of the field
+        ContainerSizeHelper.DeclarationProblem problem = ContainerSizeHelper.checkDeclaration(cs);
+        if (problem != ContainerSizeHelper.DeclarationProblem.NONE) {
+            throw new FieldWriteException(
+                    ContainerSizeHelper.describeProblem(problem, cs, f.getName(), instance.getClass().getName()));
+        }
         if (cs.untilEof()) {
-            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
-                // the same fail-fast combination check as GenericLoader.getContainerReadSpec
-                throw new FieldWriteException("@ContainerSize(untilEof = true) on field " + f.getName()
-                        + " in class " + instance.getClass().getName()
-                        + " can not be combined with value() or fieldName()");
-            }
             // until-EOF containers have no declared size: the whole container is written
             return;
         }
@@ -610,9 +614,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     /**
      * The number of elements the loader will read for a sized container field, computed with
      * the same algorithm as {@code GenericLoader.getContainerReadSpec}: the fixed
-     * {@code value()}, or the counter field named by {@code fieldName()} with the
-     * unsigned-byte reinterpretation of a negative raw value in the byte range
-     * ({@code raw & 0xFF}) applied before {@code corrector()}.
+     * {@code value()} (including zero; the declaration checks in {@link #checkContainerSize}
+     * guarantee it is not negative, issue 16), or the counter field named by
+     * {@code fieldName()} with the unsigned-byte reinterpretation of a negative raw value in
+     * the byte range ({@code raw & 0xFF}) applied before {@code corrector()}.
      */
     private long getExpectedContainerSize(Field f, ContainerSize cs) throws FieldWriteException {
         if (cs.value() != -1) {

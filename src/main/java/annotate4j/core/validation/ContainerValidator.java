@@ -3,6 +3,7 @@ package annotate4j.core.validation;
 import annotate4j.core.bin.annotation.ContainerSize;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.utils.AnnotationHelper;
+import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.FieldsBuilder;
 import annotate4j.core.bin.utils.ReflectionHelper;
 import annotate4j.core.validation.exceptions.*;
@@ -34,20 +35,32 @@ public class ContainerValidator extends FieldValidator {
             }
             return;
         }
-        if (cs.untilEof()) {
-            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
+        // the declaration rules are shared with the loader and the dumper (issue 16):
+        // value() == -1 means "no fixed size", value() >= 0 - including zero - is a valid
+        // fixed size, value() < -1 is a configuration error, the fixed size / counter
+        // field / until-EOF sources are mutually exclusive, and the corrector is only
+        // allowed in the counter-based mode
+        switch (ContainerSizeHelper.checkDeclaration(cs)) {
+            case UNTIL_EOF_COMBINATION:
                 throw new AmbiguousUntilEofException(clazz, field, cs);
-            }
+            case FIXED_AND_COUNTER:
+                throw new AmbiguousContainerSizeValueException(clazz, field, cs);
+            case NEGATIVE_FIXED_SIZE:
+                throw new InvalidContainerSizeException(clazz, field, cs);
+            case MISPLACED_CORRECTOR:
+                throw new InvalidContainerSizeCorrectorException(clazz, field, cs);
+            default:
+                break;
+        }
+        if (cs.untilEof()) {
             if (!isContainer(field.getType())) {
                 // until-EOF reading applies to List/Map/array containers only
                 throw new UnsupportedTypeException(clazz.getName(), field.getName(), field.getType().getName());
             }
             return;
         }
-        if (cs.value() > 0 && !cs.fieldName().isEmpty()) {
-            throw new AmbiguousContainerSizeValueException(clazz, field, cs);
-        }
-        if (cs.value() > 0) {
+        if (cs.value() != -1) {
+            // a fixed size, including zero: nothing else to resolve
             return;
         }
         String fieldName = cs.fieldName();

@@ -9,6 +9,7 @@ import annotate4j.core.bin.exceptions.*;
 import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ClassSwitcher;
 import annotate4j.core.bin.utils.ClassSwitcherImpl;
+import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
 import java.io.ByteArrayOutputStream;
@@ -495,7 +496,13 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * semantics, so a fixed or counter size of {@link Long#MAX_VALUE} stays a sized
      * container. A container field without the annotation is a configuration error and
      * fails fast with a {@code FieldReadException} (the validator rejects such structures
-     * up front with {@code MissingContainerSizeException}).
+     * up front with {@code MissingContainerSizeException}). The declaration itself is
+     * checked against the rules shared with the dumper and the validator (issue 16, see
+     * {@link ContainerSizeHelper}): {@code value() == -1} means "no fixed size",
+     * {@code value() >= 0} — including zero — is a valid fixed size, {@code value() < -1}
+     * is an error, the size sources are mutually exclusive and {@code corrector()} is only
+     * allowed in the counter-based mode; a violation fails with a
+     * {@code FieldReadException} before any allocation or container loop.
      */
     protected ContainerReadSpec getContainerReadSpec(Field f) throws
             FieldReadException {
@@ -508,16 +515,23 @@ public abstract class GenericLoader implements Loader, Cloneable {
                     + " @ContainerSize(fieldName = ...), or read the container until the end"
                     + " of the stream with @ContainerSize(untilEof = true)");
         }
+        // the declaration rules are shared with the dumper and the validator (issue 16):
+        // an invalid or contradictory declaration fails here, BEFORE any allocation or
+        // container loop, instead of degenerating into an unchecked
+        // NegativeArraySizeException, a silently empty container or a silently ignored
+        // counter/corrector
+        ContainerSizeHelper.DeclarationProblem problem = ContainerSizeHelper.checkDeclaration(cs);
+        if (problem != ContainerSizeHelper.DeclarationProblem.NONE) {
+            throw new FieldReadException(
+                    ContainerSizeHelper.describeProblem(problem, cs, f.getName(), instance.getClass().getName()));
+        }
         if (cs.untilEof()) {
-            if (cs.value() != -1 || !cs.fieldName().isEmpty()) {
-                throw new FieldReadException("@ContainerSize(untilEof = true) on field " + f.getName()
-                        + " in class " + instance.getClass().getName()
-                        + " can not be combined with value() or fieldName()");
-            }
             return new ContainerReadSpec(ContainerReadMode.UNTIL_EOF, 0);
         }
 
         if (cs.value() != -1) {
+            // a fixed size, including zero: the declaration checks above guarantee
+            // value() >= 0, so the size is safe to allocate and loop over
             return new ContainerReadSpec(ContainerReadMode.SIZED, cs.value());
         }
 

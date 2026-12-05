@@ -129,6 +129,7 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/Loader.java - `Object load() throws FieldReadException`
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - builds the ordered field array
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the dumper and the validator (issue 16)
 - src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
 - src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations
 - src/main/java/annotate4j/core/bin/annotation/StringTerminator.java - terminator byte for `String` fields
@@ -255,13 +256,23 @@ unchanged.
 
 `GenericLoader.getContainerReadSpec(Field f)` resolves how the elements of a container field
 are read from its `ContainerSize` annotation and returns a `ContainerReadSpec` — the read
-mode (`ContainerReadMode.SIZED` or `UNTIL_EOF`) plus the numeric size: `value()` wins when
+mode (`ContainerReadMode.SIZED` or `UNTIL_EOF`) plus the numeric size. The declaration
+itself is first checked against the rules shared with the dumper and the validator
+(`ContainerSizeHelper.checkDeclaration`, issue 16): `value() == -1` is the reserved
+"not set" marker, every `value() >= 0` — including zero, an empty container — is a valid
+fixed size, `value() < -1` is a configuration error, the fixed size / counter field /
+until-EOF sources are mutually exclusive and `corrector()` is only allowed in the
+counter-based mode. A violation fails with a `FieldReadException` before any allocation or
+container loop (previously a negative fixed size produced an unchecked
+`NegativeArraySizeException` for arrays and silently empty lists/maps, a zero fixed value
+combined with `fieldName` silently ignored the counter, and a corrector outside the
+counter-based mode was silently ignored). For a valid declaration `value()` wins when
 set; otherwise the getter of the counter
 field named by `fieldName()` is invoked. A raw counter value in the range -1 to -255 is the
 sign-extended form of an unsigned byte counter and is first reinterpreted with `raw & 0xFF`
 (so -56 becomes 200); `corrector()` is added after this reinterpretation, and a negative total
 raises `FieldReadException("Negative container size ...")`. With `untilEof() = true` — which
-can not be combined with `value()`/`fieldName()` — the spec carries the `UNTIL_EOF` mode (and
+can not be combined with `value()`/`fieldName()`/`corrector()` — the spec carries the `UNTIL_EOF` mode (and
 no meaningful size). The mode comes straight from the annotation and the numeric size never
 selects the EOF semantics (issue 04): a fixed or counter size of `Long.MAX_VALUE` stays a
 sized container, so an end of stream before all elements are read fails the load instead of

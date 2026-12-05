@@ -46,10 +46,18 @@ is reported as a `ValidationException` subtype from
 - `ContainerValidator` — checks `ContainerSize` metadata:
   `MissingContainerSizeException` when a container field (`List`, `Map` or array) carries no
   `ContainerSize` annotation at all (issue 14 — the number of elements is unknown, so the
-  structure is not loadable; declare a fixed size, a counter field, or `untilEof = true`),
-  `AmbiguousUntilEofException` when `untilEof = true` is combined with `value()` or
-  `fieldName()`, `UnsupportedTypeException` when `untilEof = true` is put on a non-container
-  field, `AmbiguousContainerSizeValueException` when both `value()` and `fieldName()` are set,
+  structure is not loadable; declare a fixed size, a counter field, or `untilEof = true`).
+  The declaration rules are shared with the loader and the dumper through
+  `ContainerSizeHelper.checkDeclaration` (issue 16): `value() == -1` is the reserved
+  "not set" marker, every `value() >= 0` — including zero, an empty container — is a valid
+  fixed size, and the fixed size / counter field / until-EOF sources are mutually
+  exclusive. Violations raise `InvalidContainerSizeException` when `value() < -1`,
+  `AmbiguousUntilEofException` when `untilEof = true` is combined with `value()`,
+  `fieldName()` or `corrector()`, `UnsupportedTypeException` when `untilEof = true` is put
+  on a non-container field, `AmbiguousContainerSizeValueException` when a fixed `value()`
+  (any value except -1, zero included) is combined with `fieldName()`, and
+  `InvalidContainerSizeCorrectorException` when a non-zero `corrector()` is combined with a
+  fixed `value()` (the corrector applies only to the counter-based mode).
   `MissingContainerSizeFieldException` when neither a field nor a getter with the named
   counter exists, `WrongContainerSizeTypeException` when the counter field type or getter
   return type is not numeric, `CounterFieldNotInitializedException` when the counter field is
@@ -74,6 +82,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/DuplicateFieldOrderIndexValidator.java - duplicate index detection
 - src/main/java/annotate4j/core/validation/OrderedFieldValidator.java - per-field visiting
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size checks
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the dumper (issue 16)
 - src/main/java/annotate4j/core/validation/SetterValidator.java - setter checks
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter checks
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract base holding the field
@@ -82,6 +91,7 @@ is reported as a `ValidationException` subtype from
 - src/test/java/annotate4j/core/tests/validation/MapValidationTest.java - TestNG test: a `Map` field with an ordinary setter passes validation
 - src/test/java/annotate4j/core/tests/validation/OrderedFieldValidatorTest.java - TestNG test: a non-annotated `Object` field passes validation, non-`List` collections and nested `List` generics are rejected
 - src/test/java/annotate4j/core/tests/validation/ConcreteCollectionTypeValidationTest.java - TestNG test: concrete container subtypes (`ArrayList`, `LinkedList`, `HashMap`, user subtypes) are rejected, exact `List`/`Map` stay accepted (issue 05)
+- src/test/java/annotate4j/core/tests/validation/ContainerSizeDeclarationValidationTest.java - TestNG test: the `@ContainerSize` declaration rules — zero is a valid fixed size, values below -1, fixed+counter combinations and a misplaced corrector are rejected (issue 16)
 - src/test/java/annotate4j/core/tests/roundtrip/ContainerWithTrailerRoundTripTest.java - TestNG test: exact `List`/`Map` containers round-trip with a trailer field and the stream is consumed to its end (issue 05)
 
 ### Related Functions

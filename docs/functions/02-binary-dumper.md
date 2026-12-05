@@ -98,6 +98,7 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/DumpBuilder.java - `void dump(Object obj) throws FieldWriteException`
 - src/main/java/annotate4j/core/bin/dump/exceptions/FieldWriteException.java - write failure
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field array (shared with the loader)
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the validator (issue 16)
 - src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - little-endian byte order marker for numeric fields
 - src/main/java/annotate4j/core/annotation/FieldPrefix.java - prefix metadata
 - src/main/java/annotate4j/core/annotation/FieldPostfix.java - postfix metadata
@@ -139,7 +140,12 @@ every field after it; the public `DumpBuilder` does not run the validator, so th
 performs these checks itself.
 
 Container size check (issue 06): for a `List`/`Map`/array field with a sized
-`@ContainerSize`, `checkContainerSize` computes the expected element count with the same
+`@ContainerSize`, `checkContainerSize` first verifies the declaration itself against the
+rules shared with the loader and the validator (`ContainerSizeHelper.checkDeclaration`,
+issue 16) — a fixed size below -1, a fixed size combined with `fieldName()`, or a
+`corrector()` outside the counter-based mode is a configuration error rejected with a
+`FieldWriteException` before the first byte of the field, not a size mismatch — then
+computes the expected element count with the same
 algorithm as `GenericLoader.getContainerReadSpec` — the fixed `value()`, or the counter
 field named by `fieldName()` with the unsigned-byte reinterpretation of a negative raw
 value in the byte range (`raw & 0xFF`) applied before `corrector()` — and compares it with

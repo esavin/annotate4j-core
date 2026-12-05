@@ -51,10 +51,15 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   until-EOF containers alike; `byte` and non-numeric positions have no byte order, so the
   annotation is a no-op there.
 - `ContainerSize` (`String fieldName()`, `long corrector()`, `long value()`,
-  `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count),
-  `fieldName()` (a counter field), or `untilEof() = true` (read until the end of the
+  `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count;
+  every value of 0 or greater — including zero — is valid, `value() == -1` is the reserved
+  "not set" marker, a value below -1 is a configuration error), `fieldName()` (a counter
+  field, optionally adjusted by `corrector()` — the corrector is only allowed in this
+  mode), or `untilEof() = true` (read until the end of the
   stream, issue 14); a container field without the annotation is rejected by the validator
-  (`MissingContainerSizeException`) and fails fast at load time.
+  (`MissingContainerSizeException`) and fails fast at load time. The declaration rules are
+  shared by the validator, the loader and the dumper through
+  `ContainerSizeHelper.checkDeclaration` (issue 16).
 - `StringTerminator` (`byte value()`, default `0`, `@Target({ElementType.FIELD})`,
   `@Retention(RetentionPolicy.RUNTIME)`) — the byte that ends a `String` field value.
 - `SkipBytes` (`String fieldName()`, `int value()`, `@Target({ElementType.FIELD})`,
@@ -241,7 +246,10 @@ form of an unsigned byte counter and reinterpret it with `& 0xFF` (so a byte cou
 the unsigned value 200, read as -56, yields 200); `getContainerReadSpec` applies
 `ContainerSize.corrector()` only after this reinterpretation of the raw value and raises
 `FieldReadException("Negative container size ...")` for a negative total.
-`getContainerReadSpec` returns a `ContainerReadSpec` — the read mode
+`getContainerReadSpec` first checks the declaration against the rules shared with the
+dumper and the validator (`ContainerSizeHelper.checkDeclaration`, issue 16) and rejects an
+invalid or contradictory one with a `FieldReadException` before any allocation or
+container loop; for a valid declaration it returns a `ContainerReadSpec` — the read mode
 (`ContainerReadMode.SIZED` / `UNTIL_EOF`) plus the numeric size — so the mode comes straight
 from the annotation and the numeric size never selects the EOF semantics (issue 04):
 `@ContainerSize(untilEof = true)` yields the `UNTIL_EOF` mode, while a fixed or counter size
