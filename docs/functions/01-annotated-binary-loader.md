@@ -192,10 +192,10 @@ String reading lives in `GenericLoader.readString(Field f)`: both annotations ar
 one of three branches runs. With `StringTerminator` present the value is read by
 `readNullTerminatedString(t.value())`, which loops on `in.readUnsignedByte()` until the
 terminator byte and decodes the collected bytes as ISO-8859-1. Otherwise `ContainerSize` selects
-a fixed-size read: `new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`;
+a fixed-size read: `new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1)`;
 `ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a string
 needs a terminator or a fixed size). With neither annotation the field defaults to a
-null-terminated string (`readNullTerminatedString((byte) 0)`); `getContainerSize` is not called
+null-terminated string (`readNullTerminatedString((byte) 0)`); `getContainerReadSpec` is not called
 in this branch. When both annotations are present the terminator branch wins. The terminated
 branches wrap `EOFException` in `FieldReadException` (whose `getCause()` stays the
 `EOFException`); the fixed-size branch lets `readByteArray` propagate the raw `IOException`.
@@ -213,19 +213,27 @@ every element, while this loader always reads arrays big-endian.
 Characters above U+00FF have no ISO-8859-1 representation and are replaced when written —
 the format is byte-oriented, one byte per char.
 
-`GenericLoader.getContainerSize(Field f)` resolves the element count of a container field from
-its `ContainerSize` annotation: `value()` wins when set; otherwise the getter of the counter
+`GenericLoader.getContainerReadSpec(Field f)` resolves how the elements of a container field
+are read from its `ContainerSize` annotation and returns a `ContainerReadSpec` — the read
+mode (`ContainerReadMode.SIZED` or `UNTIL_EOF`) plus the numeric size: `value()` wins when
+set; otherwise the getter of the counter
 field named by `fieldName()` is invoked. A raw counter value in the range -1 to -255 is the
 sign-extended form of an unsigned byte counter and is first reinterpreted with `raw & 0xFF`
 (so -56 becomes 200); `corrector()` is added after this reinterpretation, and a negative total
 raises `FieldReadException("Negative container size ...")`. With `untilEof() = true` — which
-can not be combined with `value()`/`fieldName()` — the method returns `Long.MAX_VALUE` as the
-"read until the end of the stream" marker. A container field without the annotation at all is
-a configuration error (issue 14): `getContainerSize` fails fast with a `FieldReadException`
+can not be combined with `value()`/`fieldName()` — the spec carries the `UNTIL_EOF` mode (and
+no meaningful size). The mode comes straight from the annotation and the numeric size never
+selects the EOF semantics (issue 04): a fixed or counter size of `Long.MAX_VALUE` stays a
+sized container, so an end of stream before all elements are read fails the load instead of
+terminating the container, and a sized array with that size is still rejected by the
+`> Integer.MAX_VALUE` check (previously `Long.MAX_VALUE` doubled as the until-EOF marker, so
+such containers were silently read until the end of the stream). A container field without
+the annotation at all is
+a configuration error (issue 14): `getContainerReadSpec` fails fast with a `FieldReadException`
 naming the field and the `untilEof` alternative (previously it silently returned
 `Long.MAX_VALUE`, which made unsized lists/maps read to the end of the stream and unsized
 arrays fail with a misleading size message). `readArray` rejects a size greater than
-`Integer.MAX_VALUE` with a `FieldReadException` before allocating; with the until-EOF marker
+`Integer.MAX_VALUE` with a `FieldReadException` before allocating; in the `UNTIL_EOF` mode
 it instead collects the elements in a growable buffer and converts them to the array type, so
 until-EOF reading works uniformly for arrays, lists and maps. A failure to invoke the counter
 getter is wrapped in `FieldReadException("Can not invoke getter ...")`; a missing getter still

@@ -170,10 +170,10 @@ The local is deliberately not named `cs`: that name would shadow the `ClassSwitc
 With `StringTerminator` present the value is read until `t.value()` is seen by
 `readNullTerminatedString(byte terminator)` — a loop on `in.readUnsignedByte()` that decodes the
 bytes as ISO-8859-1. Otherwise `ContainerSize` selects a fixed-size read:
-`new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1)`;
+`new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1)`;
 `ContainerSize.untilEof()` is rejected for `String` fields with a `FieldReadException` (a
 string value needs a terminator or a fixed size, issue 14). With neither
-annotation the field defaults to a null-terminated string, terminator `0`; `getContainerSize`
+annotation the field defaults to a null-terminated string, terminator `0`; `getContainerReadSpec`
 is not called in that branch.
 When both annotations are present the terminator branch wins. The terminated branches wrap
 `EOFException` in `FieldReadException`; the fixed-size branch propagates the raw `IOException`
@@ -205,15 +205,20 @@ path of the loader tree.
 Container and skip counts resolved from a counter field (`ContainerSize.fieldName()` /
 `SkipBytes.fieldName()`) treat a raw counter value in the range -1 to -255 as the sign-extended
 form of an unsigned byte counter and reinterpret it with `& 0xFF` (so a byte counter holding
-the unsigned value 200, read as -56, yields 200); `getContainerSize` applies
+the unsigned value 200, read as -56, yields 200); `getContainerReadSpec` applies
 `ContainerSize.corrector()` only after this reinterpretation of the raw value and raises
 `FieldReadException("Negative container size ...")` for a negative total.
-`getContainerSize` returns `Long.MAX_VALUE` only as the explicit until-EOF marker
-(`@ContainerSize(untilEof = true)`); a container field without the annotation fails fast with
+`getContainerReadSpec` returns a `ContainerReadSpec` — the read mode
+(`ContainerReadMode.SIZED` / `UNTIL_EOF`) plus the numeric size — so the mode comes straight
+from the annotation and the numeric size never selects the EOF semantics (issue 04):
+`@ContainerSize(untilEof = true)` yields the `UNTIL_EOF` mode, while a fixed or counter size
+of `Long.MAX_VALUE` stays a sized container — an end of stream before all elements are read
+fails the load, and a sized array with that size is still rejected by the
+`> Integer.MAX_VALUE` check. A container field without the annotation fails fast with
 a `FieldReadException` naming the field and the annotation alternatives (issue 14 — the
 validator rejects such structures up front with `MissingContainerSizeException`).
 `readArray` rejects a sized container greater than `Integer.MAX_VALUE` with a
-`FieldReadException` before any array is allocated, and handles the until-EOF marker by
+`FieldReadException` before any array is allocated, and handles the `UNTIL_EOF` mode by
 collecting elements into a growable buffer that is converted to the array type afterwards, so
 until-EOF reading works uniformly for arrays, lists and maps. A `String[]` array is read
 element by element through `readContainerEntry` (each element null-terminated), exactly like

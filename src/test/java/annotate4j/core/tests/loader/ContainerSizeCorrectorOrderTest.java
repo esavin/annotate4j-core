@@ -10,7 +10,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
 /**
- * Tests for GenericLoader.getContainerSize: the corrector must be added AFTER the raw
+ * Tests for GenericLoader.getContainerReadSpec: the corrector must be added AFTER the raw
  * counter value has been reinterpreted as unsigned. The old order added corrector to the
  * sign-extended value, so a byte counter >= 128 combined with a non-zero corrector broke:
  * a positive corrector silently read a truncated number of elements (unsigned 200 with

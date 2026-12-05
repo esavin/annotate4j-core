@@ -13,7 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.List;
 
 /**
- * Tests for GenericLoader.getContainerSize / getSkipBytes: a size/skip counter stored in a
+ * Tests for GenericLoader.getContainerReadSpec / getSkipBytes: a size/skip counter stored in a
  * byte field is unsigned. When the unsigned value is >= 128 the getter returns a negative
  * number, and the loader must reinterpret it as an unsigned byte (-56 -> 200) instead of
  * returning the negative value unchanged (the old (byte) l narrowing was a no-op that led

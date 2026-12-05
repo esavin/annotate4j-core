@@ -130,7 +130,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                         + f.getName() + " in class " + instance.getClass().getName()
                         + ": a string value needs a terminator (StringTerminator) or a fixed size");
             }
-            result = new String(readByteArray(getContainerSize(f)), StandardCharsets.ISO_8859_1);
+            result = new String(readByteArray(getContainerReadSpec(f).size()), StandardCharsets.ISO_8859_1);
         } else {
             result = readNullTerminatedString((byte) 0); // default: null-terminated string
         }
@@ -152,14 +152,15 @@ public abstract class GenericLoader implements Loader, Cloneable {
     private boolean readArray(Field f) throws
             FieldReadException, IOException {
 
-        long containerSize = getContainerSize(f);
+        ContainerReadSpec spec = getContainerReadSpec(f);
         Class elementType = f.getType().getComponentType();
         Object obj;
 
-        if (containerSize == Long.MAX_VALUE) {
+        if (spec.mode() == ContainerReadMode.UNTIL_EOF) {
             // @ContainerSize(untilEof = true): read elements until the end of the stream
             obj = readArrayUntilEof(f, elementType);
         } else {
+            long containerSize = spec.size();
             if (containerSize > Integer.MAX_VALUE) {
                 throw new FieldReadException("Can not allocate array for field " + f.getName() + " in class "
                         + instance.getClass().getName() + ": container size " + containerSize
@@ -359,17 +360,50 @@ public abstract class GenericLoader implements Loader, Cloneable {
     }
 
     /**
-     * Resolves the number of elements of a container field. Exactly one source must be
+     * How the number of elements of a container field is determined (issue 04): the read
+     * mode is taken directly from the {@code @ContainerSize} annotation of the field and is
+     * deliberately NOT encoded in the numeric size — a sized container whose size happens
+     * to be {@link Long#MAX_VALUE} is still a sized container, and only {@code UNTIL_EOF}
+     * enables the end-of-stream termination semantics of the container read loops.
+     */
+    protected enum ContainerReadMode {
+        /**
+         * The number of elements comes from {@code @ContainerSize(value = ...)} or from a
+         * counter field ({@code @ContainerSize(fieldName = ...)}).
+         */
+        SIZED,
+        /**
+         * The container is read until the end of the stream
+         * ({@code @ContainerSize(untilEof = true)}).
+         */
+        UNTIL_EOF
+    }
+
+    /**
+     * The resolved read specification of a container field (issue 04): the read
+     * {@link ContainerReadMode mode} plus the numeric size. The size is meaningful only
+     * for {@link ContainerReadMode#SIZED}; for {@link ContainerReadMode#UNTIL_EOF} it is
+     * {@code 0} and must not be consulted — the container read loops branch on the mode,
+     * so a sized container with the size {@link Long#MAX_VALUE} never acquires until-EOF
+     * semantics.
+     */
+    protected record ContainerReadSpec(ContainerReadMode mode, long size) {
+    }
+
+    /**
+     * Resolves how the elements of a container field are read. Exactly one source must be
      * declared by the {@code @ContainerSize} annotation of the field (issue 14):
      * {@code value()} (a fixed size), {@code fieldName()} (a counter field, with the raw
      * unsigned-byte reinterpretation applied before {@code corrector()}), or
-     * {@code untilEof() = true}, which yields {@link Long#MAX_VALUE} as the size marker —
-     * the container read loops treat it as "read until the end of the stream". A container
-     * field without the annotation is a configuration error and fails fast with a
-     * {@code FieldReadException} (the validator rejects such structures up front with
-     * {@code MissingContainerSizeException}).
+     * {@code untilEof() = true}, which yields the {@link ContainerReadMode#UNTIL_EOF}
+     * mode — the container read loops then read until the end of the stream. The mode and
+     * the size are kept separate (issue 04): the numeric size never selects the EOF
+     * semantics, so a fixed or counter size of {@link Long#MAX_VALUE} stays a sized
+     * container. A container field without the annotation is a configuration error and
+     * fails fast with a {@code FieldReadException} (the validator rejects such structures
+     * up front with {@code MissingContainerSizeException}).
      */
-    protected long getContainerSize(Field f) throws
+    protected ContainerReadSpec getContainerReadSpec(Field f) throws
             FieldReadException {
 
         ContainerSize cs = AnnotationHelper.getAnnotationOrNull(f, ContainerSize.class);
@@ -386,11 +420,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
                         + " in class " + instance.getClass().getName()
                         + " can not be combined with value() or fieldName()");
             }
-            return Long.MAX_VALUE;
+            return new ContainerReadSpec(ContainerReadMode.UNTIL_EOF, 0);
         }
 
         if (cs.value() != -1) {
-            return cs.value();
+            return new ContainerReadSpec(ContainerReadMode.SIZED, cs.value());
         }
 
         long corrector = cs.corrector();
@@ -424,7 +458,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 throw new FieldReadException("Negative container size " + l
                         + " for field " + f.getName() + " in class " + instance.getClass().getName());
             }
-            return l;
+            return new ContainerReadSpec(ContainerReadMode.SIZED, l);
         }
         throw new WrongContainerSizeFieldTypeException(f.getName(), o.getClass().getName());
     }
@@ -565,7 +599,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             Number n = (Number) o;
             int l = n.intValue();
             if (l < 0 && l > -256) {
-                // same unsigned-byte reinterpretation as in getContainerSize
+                // same unsigned-byte reinterpretation as in getContainerReadSpec
                 return l & 0xFF;
             }
             return n.intValue();
@@ -621,7 +655,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
         Type t = f.getGenericType();
         Class keyClass = ((Class) ((ParameterizedType) t).getActualTypeArguments()[0]);
         Class valueClass = ((Class) ((ParameterizedType) t).getActualTypeArguments()[1]);
-        long containerSize = getContainerSize(f);
+        ContainerReadSpec spec = getContainerReadSpec(f);
+        boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
         Map map = null;
         boolean newMap = false;
         try {
@@ -639,7 +674,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             newMap = true;
         }
         long l = 0;
-        while (l < containerSize) {
+        while (untilEof || l < spec.size()) {
             // one element of a Map container is a key/value pair: the end-of-stream boundary
             // is checked before the key, so an EOF after a complete key (or in the middle of
             // one) is a truncated stream, not a normal termination (issue 14)
@@ -651,7 +686,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 key = readContainerEntry(keyClass, null);
                 value = readContainerEntry(valueClass, null);
             } catch (FieldReadException fre) {
-                if (Long.MAX_VALUE == containerSize && isEndOfStream(fre)) {
+                if (untilEof && isEndOfStream(fre)) {
                     if (isTruncatedElement(pairStart, fre)) {
                         throw truncatedStreamException(f, l, fre);
                     }
@@ -660,7 +695,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 }
                 throw fre;
             }
-            if (Long.MAX_VALUE == containerSize && progressMarker() == progressStart) {
+            if (untilEof && progressMarker() == progressStart) {
                 // a zero-width pair never requests the stream, so the loop would never see
                 // the end of stream: fail fast before the pair is added (issue 01)
                 throw zeroProgressException(f, l);
@@ -686,7 +721,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
     protected boolean readList(Field f) throws FieldReadException {
         Type t = f.getGenericType();
         Class clazz = ((Class) ((ParameterizedType) t).getActualTypeArguments()[0]);
-        long containerSize = getContainerSize(f);
+        ContainerReadSpec spec = getContainerReadSpec(f);
+        boolean untilEof = spec.mode() == ContainerReadMode.UNTIL_EOF;
         List list = null;
         boolean newList = false;
         try {
@@ -704,14 +740,14 @@ public abstract class GenericLoader implements Loader, Cloneable {
             newList = true;
         }
         long l = 0;
-        while (l < containerSize) {
+        while (untilEof || l < spec.size()) {
             long elementStart = streamPosition();
             long progressStart = progressMarker();
             Object o;
             try {
                 o = readContainerEntry(clazz, f);
             } catch (FieldReadException fre) {
-                if (Long.MAX_VALUE == containerSize && isEndOfStream(fre)) {
+                if (untilEof && isEndOfStream(fre)) {
                     if (isTruncatedElement(elementStart, fre)) {
                         throw truncatedStreamException(f, l, fre);
                     }
@@ -720,7 +756,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
                 }
                 throw fre;
             }
-            if (Long.MAX_VALUE == containerSize && progressMarker() == progressStart) {
+            if (untilEof && progressMarker() == progressStart) {
                 // a zero-width element never requests the stream, so the loop would never
                 // see the end of stream: fail fast before the element is added (issue 01)
                 throw zeroProgressException(f, l);
