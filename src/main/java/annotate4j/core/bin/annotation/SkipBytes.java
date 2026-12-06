@@ -17,6 +17,9 @@ public @interface SkipBytes {
 
     /**
      * The name of field contains number of bytes to skip. This field should be integer.
+     * A negative {@code byte} or {@code short} counter is read as an unsigned value of the
+     * width of its type, like a {@link ContainerSize} counter; a negative counter of any
+     * other numeric type is an error.
      *
      * @return field name
      */

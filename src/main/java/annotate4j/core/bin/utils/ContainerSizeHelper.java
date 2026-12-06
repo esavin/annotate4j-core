@@ -6,7 +6,9 @@ import annotate4j.core.bin.annotation.ContainerSize;
  * The single source of the {@code @ContainerSize} declaration rules (issue 16), shared by
  * the loader ({@code GenericLoader}), the dumper ({@code OutputStreamBuilder}) and the
  * validator ({@code ContainerValidator}), so a declaration is interpreted identically on
- * every path.
+ * every path. The unsigned reading of a counter value
+ * ({@link #unsignedCounterValue(long, Number)}) is shared by the loader and the dumper
+ * here as well, for the counters of {@code @ContainerSize} and {@code @SkipBytes} alike.
  *
  * <p>The mode is resolved by the fact a size source is set, never by the numeric value
  * alone: {@code value() == -1} is the reserved "not set" marker (the size comes from
@@ -124,5 +126,48 @@ public final class ContainerSizeHelper {
             default:
                 throw new IllegalArgumentException("No description for " + problem);
         }
+    }
+
+    /**
+     * Reads the raw value of a counter — of {@code @ContainerSize(fieldName = ...)} or of
+     * {@code @SkipBytes(fieldName = ...)} — as an unsigned number of the width of the
+     * counter's type; the one rule for the loader and the dumper, so the two sides can
+     * never disagree on a counter value. The type is that of the value the counter getter
+     * returns: a getter declared {@code byte}/{@code Byte} returns a {@link Byte}, one
+     * declared {@code short}/{@code Short} a {@link Short}.
+     * <ul>
+     * <li>a {@link Byte} counter holds a u1: a negative value is the sign-extended form of
+     * an unsigned value in 128..255 and is read as {@code raw & 0xFF} (-56 becomes
+     * 200);</li>
+     * <li>a {@link Short} counter holds a u2: a negative value is the sign-extended form of
+     * an unsigned value in 32768..65535 and is read as {@code raw & 0xFFFF} (-25536 becomes
+     * 40000);</li>
+     * <li>a counter of any other numeric type ({@code Integer}, {@code Long}, ...) is not
+     * reinterpreted: its value is returned unchanged, so a negative one stays negative and
+     * is rejected by the caller as such.</li>
+     * </ul>
+     * A non-negative value is returned as is for every type. Previously the value alone
+     * decided: every negative counter in the range -255..-1 was read as an unsigned byte
+     * whatever its type, so a {@code Short} counter in that range was read with 8 bits
+     * instead of 16, and a negative {@code Integer}/{@code Long} counter in it was
+     * silently accepted as a small unsigned count.
+     *
+     * @param raw     the counter value as a {@code long}
+     * @param counter the counter value itself, whose type gives the width
+     * @return the counter as an unsigned number of the width of its type; {@code raw}
+     *         itself when it is not negative, or when its type is wider than
+     *         {@code short}
+     */
+    public static long unsignedCounterValue(long raw, Number counter) {
+        if (raw >= 0) {
+            return raw;
+        }
+        if (counter instanceof Byte) {
+            return raw & 0xFFL;
+        }
+        if (counter instanceof Short) {
+            return raw & 0xFFFFL;
+        }
+        return raw;
     }
 }

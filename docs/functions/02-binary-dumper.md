@@ -110,13 +110,14 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/DumpBuilder.java - `void dump(Object obj) throws FieldWriteException`
 - src/main/java/annotate4j/core/bin/dump/exceptions/FieldWriteException.java - write failure
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field array (shared with the loader)
-- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the validator (issue 16)
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the validator (issue 16), and the unsigned reading of counter values shared with the loader (u1 for a `byte` counter, u2 for a `short` counter)
 - src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - little-endian byte order marker for numeric fields
 - src/main/java/annotate4j/core/annotation/FieldPrefix.java - prefix metadata
 - src/main/java/annotate4j/core/annotation/FieldPostfix.java - postfix metadata
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter lookup
 - src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: the builder rejects a `null` stream in the constructor
 - src/test/java/annotate4j/core/tests/roundtrip/ListElementHookRoundTripTest.java - TestNG test: a two-slot entry (the constant-pool model) occupies two positions through `addListElement` / `writeListElement`, sized and until-EOF alike, and round-trips; the plain dumper rejects the placeholder
+- src/test/java/annotate4j/core/tests/dump/ShortCounterContainerSizeDumpTest.java - TestNG test: the expected size of a container, a sized string or a `SkipBytes` padding sized by a `short` counter is the unsigned short (u2) the loader reads — 32768..65535 elements round-trip, the boundary `(short) -1` = 65535 — while a `byte` counter stays an unsigned byte and a negative `int` counter stays an error
 
 ### Related Functions
 - [Annotated Binary Loader](./01-annotated-binary-loader.md) - the read side
@@ -165,8 +166,12 @@ configuration error rejected with a `FieldWriteException` before the first byte 
 field, not a size mismatch — then
 computes the expected element count with the same
 algorithm as `GenericLoader.getContainerReadSpec` — the fixed `value()`, or the counter
-field named by `fieldName()` with the unsigned-byte reinterpretation of a negative raw
-value in the byte range (`raw & 0xFF`) applied before `corrector()` — and compares it with
+field named by `fieldName()` read with the unsigned reinterpretation of the width of the
+counter's type, the one rule shared with the loader
+(`ContainerSizeHelper.unsignedCounterValue(long, Number)`: a `byte`/`Byte` counter as an
+unsigned byte, `raw & 0xFF`; a `short`/`Short` counter as an unsigned short,
+`raw & 0xFFFF`; a negative counter of any other numeric type is not reinterpreted and
+fails with a negative size) applied before `corrector()` — and compares it with
 the actual count (`size()` of the `List`/`Map` or the array length; null elements are
 counted, they do not implicitly reduce the actual size). A mismatch throws
 `FieldWriteException` naming the field, the expected and the actual count, before the first
@@ -192,6 +197,15 @@ or longer value is rejected with a `FieldWriteException` naming the field path a
 expected/actual byte count before the field's first byte — the dumper never pads or
 truncates a fixed-size string — and a value with no ISO-8859-1 representation is rejected
 by the strict encoder before the length comparison.
+
+Counter width (behaviour change to note): the expected size of a counter-sized container
+or string used to reinterpret every negative counter in the range -1 to -255 as an
+unsigned byte whatever its type. The width now comes from the type of the counter — u1
+for `byte`/`Byte`, u2 for `short`/`Short`, and no reinterpretation for any other numeric
+type — exactly as the loader reads it. A `short` counter of -25536 therefore expects
+40000 elements (formerly the dump failed with "Negative container size -25536") and one
+of -200 expects 65336 (formerly 56), while a negative `int`/`long` counter in that range
+is now rejected as a negative size instead of matching an unsigned byte count.
 
 String encoding (issues 10, 13): every string — field values, prefix/postfix literals and
 list/array/map elements — is written as ISO-8859-1 bytes, which is
@@ -237,9 +251,10 @@ arrays raise `FieldWriteException` — loud rejection instead of a silent zero-b
 
 `SkipBytes` is honored on dump: `writeSkipBytes(Field f)` resolves the annotation exactly
 like the loader (non-zero `value()` wins, otherwise the getter named by `fieldName()`,
-with the same unsigned-byte reinterpretation of a negative counter) and writes that many
-zero bytes before the field value, so a padded field round-trips. The error rules match
-the loader too (issue 10): `getSkipBytes(Field f)` rejects a negative literal or resolved
+read with the same unsigned reinterpretation of a negative counter as a `ContainerSize`
+counter: u1 for a `byte`/`Byte` counter, u2 for a `short`/`Short` counter) and writes
+that many zero bytes before the field value, so a padded field round-trips. The error rules
+match the loader too (issue 10): `getSkipBytes(Field f)` rejects a negative literal or resolved
 count, a missing counter getter and a non-numeric counter value with a
 `FieldWriteException`, so the dumper and the loader can never disagree on the padding
 width.

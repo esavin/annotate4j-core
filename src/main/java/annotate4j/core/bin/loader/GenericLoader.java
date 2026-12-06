@@ -660,8 +660,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
     /**
      * Resolves how the elements of a container field are read. Exactly one source must be
      * declared by the {@code @ContainerSize} annotation of the field (issue 14):
-     * {@code value()} (a fixed size), {@code fieldName()} (a counter field, with the raw
-     * unsigned-byte reinterpretation applied before {@code corrector()}), or
+     * {@code value()} (a fixed size), {@code fieldName()} (a counter field, with the
+     * unsigned reinterpretation of the width of the counter's type — {@code byte} as u1,
+     * {@code short} as u2, see {@link ContainerSizeHelper#unsignedCounterValue(long, Number)}
+     * — applied before {@code corrector()}), or
      * {@code untilEof() = true}, which yields the {@link ContainerReadMode#UNTIL_EOF}
      * mode — the container read loops then read until the end of the stream. The mode and
      * the size are kept separate (issue 04): the numeric size never selects the EOF
@@ -737,13 +739,11 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
         if (o instanceof Number) {
             Number n = (Number) o;
-            long raw = n.longValue();
-            if (raw < 0 && raw > -256) {
-                // a negative counter in the byte range is an unsigned byte counter:
-                // reinterpret it (-56 -> 200) before applying the corrector;
-                // narrowing (byte) l would be a no-op
-                raw &= 0xFF;
-            }
+            // a negative counter is the sign-extended form of an unsigned value of the
+            // width of its type: a byte counter is read as u1 (-56 -> 200), a short counter
+            // as u2 (-25536 -> 40000) before the corrector is applied; a counter of any
+            // other numeric type stays as is, so a negative one fails below
+            long raw = ContainerSizeHelper.unsignedCounterValue(n.longValue(), n);
             long size;
             try {
                 // overflow-safe addition (issue 17): a plain raw + corrector wraps around,
@@ -936,15 +936,18 @@ public abstract class GenericLoader implements Loader, Cloneable {
         if (o instanceof Number) {
             Number n = (Number) o;
             int l = n.intValue();
-            if (l < 0 && l > -256) {
-                // same unsigned-byte reinterpretation as in getContainerReadSpec
-                return l & 0xFF;
-            }
             if (l < 0) {
-                throw new FieldReadException("Negative skip count " + l + " resolved from the"
-                        + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
-                        + " in class " + instance.getClass().getName()
-                        + ": a skip count must not be negative");
+                // the same unsigned reading as in getContainerReadSpec: a negative byte
+                // counter is u1, a negative short counter is u2, a negative counter of any
+                // other numeric type stays negative
+                long unsigned = ContainerSizeHelper.unsignedCounterValue(l, n);
+                if (unsigned < 0) {
+                    throw new FieldReadException("Negative skip count " + l + " resolved from the"
+                            + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
+                            + " in class " + instance.getClass().getName()
+                            + ": a skip count must not be negative");
+                }
+                return (int) unsigned;
             }
             return l;
         }

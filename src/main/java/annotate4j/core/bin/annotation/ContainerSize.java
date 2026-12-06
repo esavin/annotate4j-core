@@ -13,12 +13,15 @@ import java.lang.annotation.Target;
  * <li>{@link #value()} — a fixed number of elements (for a {@code String} field: the fixed
  * byte length of the value);</li>
  * <li>{@link #fieldName()} (plus the optional {@link #corrector()}) — the number is taken
- * from another field of the structure, the counter field. A negative counter value in the
- * range -1 to -255 is the sign-extended form of an unsigned byte counter and is first
- * reinterpreted as unsigned ({@code raw & 0xFF}, so -56 becomes 200); {@link #corrector()}
- * is added after this reinterpretation, and a negative total fails the load with a
- * {@code FieldReadException} (issue 05), as does a counter + corrector sum that overflows
- * a {@code long} (issue 17);</li>
+ * from another field of the structure, the counter field. A negative counter value is
+ * the sign-extended form of an unsigned counter and is read with the width of the type
+ * of the counter: a {@code byte}/{@code Byte} counter as an unsigned byte
+ * ({@code raw & 0xFF}, so -56 becomes 200), a {@code short}/{@code Short} counter as an
+ * unsigned short ({@code raw & 0xFFFF}, so -25536 becomes 40000). A negative counter of
+ * any other numeric type ({@code int}, {@code long}, ...) is not reinterpreted and fails
+ * as a negative size. {@link #corrector()} is added after this reinterpretation, and a
+ * negative total fails the load with a {@code FieldReadException} (issue 05), as does a
+ * counter + corrector sum that overflows a {@code long} (issue 17);</li>
  * <li>{@link #untilEof()} — the container is read until the end of the stream: an end of
  * stream exactly between two elements terminates the container normally, while an end of
  * stream in the middle of an element fails the load with a truncated-stream
@@ -45,8 +48,9 @@ public @interface ContainerSize {
     /**
      * The name of the field that contains the container size (the counter field). The
      * counter must be numeric: {@code byte}, {@code short}, {@code int}, {@code long} or a
-     * {@code Number} subclass; a counter value in the byte range is read as unsigned (see
-     * the class Javadoc). When the structure declares no such field, a JavaBean getter with
+     * {@code Number} subclass; a negative {@code byte} or {@code short} counter is read as
+     * an unsigned value of the width of its type (see the class Javadoc). When the
+     * structure declares no such field, a JavaBean getter with
      * this name is used instead.
      *
      * @return field name
@@ -54,7 +58,7 @@ public @interface ContainerSize {
     String fieldName() default "";
 
     /**
-     * Added to the counter value after the unsigned-byte reinterpretation (see the class
+     * Added to the counter value after its unsigned reinterpretation (see the class
      * Javadoc); use a negative corrector for "counter minus N" sizes. Only allowed in the
      * counter-based mode (with {@link #fieldName()}): a non-zero corrector combined with a
      * fixed {@link #value()} or with {@link #untilEof()} is a configuration error

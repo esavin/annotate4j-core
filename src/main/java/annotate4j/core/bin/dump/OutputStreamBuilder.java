@@ -66,10 +66,10 @@ import java.util.Map;
  * the actual element count ({@code size()}/array length, counting null elements) is compared
  * with the size the loader will read, computed with the same algorithm as
  * {@code GenericLoader.getContainerReadSpec} (fixed value, or counter field with the
- * unsigned-byte reinterpretation and the corrector). A mismatch fails the dump with a
- * {@link FieldWriteException} naming the field, the expected and the actual count, instead of
- * silently desynchronizing the stream. Until-EOF containers have no declared size and are
- * written as-is.
+ * unsigned reinterpretation of the width of the counter's type and the corrector). A
+ * mismatch fails the dump with a {@link FieldWriteException} naming the field, the
+ * expected and the actual count, instead of silently desynchronizing the stream.
+ * Until-EOF containers have no declared size and are written as-is.
  *
  * <p>Null handling (issue 12): null has no stream representation — the loader has no
  * presence encoding — so EVERY null is rejected with a {@link FieldWriteException} before
@@ -456,8 +456,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     /**
      * Resolves the number of padding bytes for a {@code @SkipBytes} field with the same
      * rules as {@code GenericLoader.getSkipBytes} (issue 10): the literal {@code value()}
-     * wins, otherwise the counter field named by {@code fieldName()} supplies the count
-     * (with the unsigned-byte reinterpretation of a negative value in the byte range). A
+     * wins, otherwise the counter field named by {@code fieldName()} supplies the count,
+     * read as an unsigned number of the width of its type when it is negative (a
+     * {@code byte} counter as u1, a {@code short} counter as u2, see
+     * {@link ContainerSizeHelper#unsignedCounterValue(long, Number)}). A
      * broken counter configuration — a missing getter, a non-numeric value — and a
      * negative count (literal or resolved) are configuration errors rejected with a
      * {@link FieldWriteException}, not silently degraded to a zero skip, so the dumper and
@@ -502,15 +504,18 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         if (o instanceof Number) {
             Number n = (Number) o;
             int l = n.intValue();
-            if (l < 0 && l > -256) {
-                // same unsigned-byte reinterpretation as in GenericLoader.getSkipBytes
-                return l & 0xFF;
-            }
             if (l < 0) {
-                throw new FieldWriteException("Negative skip count " + l + " resolved from the"
-                        + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
-                        + " in class " + instance.getClass().getName()
-                        + ": a skip count must not be negative");
+                // the same unsigned reading as in GenericLoader.getSkipBytes: a negative
+                // byte counter is u1, a negative short counter is u2, a negative counter of
+                // any other numeric type stays negative
+                long unsigned = ContainerSizeHelper.unsignedCounterValue(l, n);
+                if (unsigned < 0) {
+                    throw new FieldWriteException("Negative skip count " + l + " resolved from the"
+                            + " @SkipBytes counter field " + counterFieldName + " of field " + f.getName()
+                            + " in class " + instance.getClass().getName()
+                            + ": a skip count must not be negative");
+                }
+                return (int) unsigned;
             }
             return l;
         }
@@ -630,8 +635,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * the same algorithm as {@code GenericLoader.getContainerReadSpec}: the fixed
      * {@code value()} (including zero; the declaration checks in {@link #checkContainerSize}
      * guarantee it is not negative, issue 16), or the counter field named by
-     * {@code fieldName()} with the unsigned-byte reinterpretation of a negative raw value in
-     * the byte range ({@code raw & 0xFF}) applied before {@code corrector()}.
+     * {@code fieldName()} read as an unsigned number of the width of its type when it is
+     * negative (a {@code byte} counter as u1, {@code raw & 0xFF}; a {@code short} counter as
+     * u2, {@code raw & 0xFFFF}; a negative counter of any other numeric type is not
+     * reinterpreted and fails below) before {@code corrector()} is added.
      */
     private long getExpectedContainerSize(Field f, ContainerSize cs) throws FieldWriteException {
         if (cs.value() != -1) {
@@ -656,11 +663,10 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         }
         if (o instanceof Number) {
             Number n = (Number) o;
-            long raw = n.longValue();
-            if (raw < 0 && raw > -256) {
-                // same unsigned-byte reinterpretation as in GenericLoader.getContainerReadSpec
-                raw &= 0xFF;
-            }
+            // the same unsigned reading as in GenericLoader.getContainerReadSpec: a negative
+            // byte counter is u1, a negative short counter is u2, a negative counter of any
+            // other numeric type stays as is, so a negative one fails below
+            long raw = ContainerSizeHelper.unsignedCounterValue(n.longValue(), n);
             long size;
             try {
                 // overflow-safe addition (issue 17), the same rule as in

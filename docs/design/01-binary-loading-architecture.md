@@ -61,7 +61,8 @@ src/main/java/annotate4j/core/annotation/ (prefix/postfix)
   `boolean untilEof()`). Exactly one size source must be declared: `value()` (fixed count;
   every value of 0 or greater — including zero — is valid, `value() == -1` is the reserved
   "not set" marker, a value below -1 is a configuration error), `fieldName()` (a counter
-  field, optionally adjusted by `corrector()` — the corrector is only allowed in this
+  field read as an unsigned value of the width of its type — u1 for `byte`, u2 for `short`
+  — and optionally adjusted by `corrector()`, which is only allowed in this
   mode), or `untilEof() = true` (read until the end of the
   stream, issue 14 — it must be the last thing a structure reads, the validator rejects
   every other placement with `MisplacedUntilEofException`); a container field without the
@@ -188,9 +189,11 @@ cached as a `null` value and `getSkipBytes` guards the lookup with
 distinguishable and a missing annotation costs one lookup per field. A non-zero `value()` is
 returned as-is, otherwise the getter
 `ReflectionHelper.getGetter(instance.getClass(), fieldName())` is invoked and its numeric result is
-used. A broken counter configuration is an error, not a silent zero skip (issue 10): a missing
-getter, a non-numeric value and a negative count (literal or resolved, after the unsigned-byte
-reinterpretation) are rejected with a `FieldReadException`, and a failing getter invocation is
+used (a negative counter is read with the unsigned width of its type, see the counter
+paragraph below). A broken counter configuration is an error, not a silent zero skip
+(issue 10): a missing getter, a non-numeric value and a negative count (literal or
+resolved, after the unsigned reinterpretation of the counter) are rejected with a
+`FieldReadException`, and a failing getter invocation is
 wrapped in one too; `OutputStreamBuilder.getSkipBytes` applies the same rules with a
 `FieldWriteException`, so the two sides can never disagree on the padding width.
 `InputStreamLoader.readField` applies the result at the very start of the method:
@@ -310,9 +313,22 @@ actually skipped bytes of `SkipBytes` in `InputStreamLoader.readField`, they cov
 path of the loader tree.
 
 Container and skip counts resolved from a counter field (`ContainerSize.fieldName()` /
-`SkipBytes.fieldName()`) treat a raw counter value in the range -1 to -255 as the sign-extended
-form of an unsigned byte counter and reinterpret it with `& 0xFF` (so a byte counter holding
-the unsigned value 200, read as -56, yields 200); `getContainerReadSpec` applies
+`SkipBytes.fieldName()`) are read as unsigned numbers of the width of the counter's type,
+through the one rule shared by the loader and the dumper,
+`ContainerSizeHelper.unsignedCounterValue(long, Number)`
+(src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java). A `byte`/`Byte` counter
+is a u1: a negative value — the sign-extended form of an unsigned value in 128..255 — is
+reinterpreted with `& 0xFF` (so a byte counter holding the unsigned value 200, read as
+-56, yields 200). A `short`/`Short` counter is a u2: a negative value is reinterpreted
+with `& 0xFFFF` (so a short counter holding the unsigned value 40000, read as -25536,
+yields 40000). A counter of any other numeric type (`int`, `long`, ...) is not
+reinterpreted, so a negative one stays negative. The type is that of the value the counter
+getter returns — a getter declared `byte` or `short` returns a `Byte` or a `Short` — and a
+non-negative value is used as is. Previously the value alone decided and every negative
+counter in the range -1 to -255 was read as an unsigned byte: a `short` counter in that
+range is now read as an unsigned short (-200 is 65336, formerly 56), and a negative
+counter of another numeric type in that range is now rejected as negative instead of
+being read as an unsigned byte. `getContainerReadSpec` applies
 `ContainerSize.corrector()` only after this reinterpretation of the raw value and raises
 `FieldReadException("Negative container size ...")` for a negative total; the addition
 itself is overflow-safe (`Math.addExact`, issue 17), so a counter + corrector sum that
@@ -652,6 +668,16 @@ defaults.
   annotations stay inert on both sides. The two list element hooks are symmetric as well:
   a loader subclass that stores multi-slot entries through `addListElement` is paired with
   a dumper subclass that skips their placeholders through `writeListElement`.
+- **A counter is unsigned with the width of its type** — the loader stores a `u1`/`u2` of
+  the stream in the signed Java type of the same width, so a counter of 128..255 is a
+  negative `byte` and one of 32768..65535 a negative `short`. The unsigned
+  reinterpretation keys on the type of the counter value (`Byte` → `& 0xFF`,
+  `Short` → `& 0xFFFF`), not on the value range: a `short` counter thereby covers the
+  whole range 0..65535, and a negative `int`/`long` counter — which can not be the
+  sign-extended form of a `u1` or a `u2` — is an error, never a silently accepted small
+  unsigned count. One shared rule (`ContainerSizeHelper.unsignedCounterValue`) serves the
+  loader and the dumper for the counters of `@ContainerSize` and `@SkipBytes` alike, so
+  the two sides can never disagree on what a counter declares.
 
 ## Source Files
 
@@ -674,6 +700,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/utils/AnnotationHelper.java - annotation lookup on fields
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter/setter naming
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared by the loader, the dumper and the validator (issue 16), and the unsigned reading of counter values shared by the loader and the dumper
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
 - src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
 - src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations

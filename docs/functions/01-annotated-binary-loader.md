@@ -37,7 +37,8 @@ injects the values through the JavaBean setters.
   `ClassCastException`. `List<T>`
   containers, whose size comes from
   the `ContainerSize` annotation: `ContainerSize.value()` (a fixed count),
-  `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field), or
+  `ContainerSize.fieldName()` + `ContainerSize.corrector()` (a counter field, read as an
+  unsigned value of the width of its type: `byte` as u1, `short` as u2), or
   `ContainerSize.untilEof()` — `true` reads the container until the end of the stream
   (issue 14). A container field without `ContainerSize`, or with an annotation that names
   no size source, is a configuration error: the loader fails fast with a
@@ -148,7 +149,9 @@ injects the values through the JavaBean setters.
   advance the stream by that many bytes before the value is read. The count comes from
   `SkipBytes.value()` (a non-zero literal), or, when `value()` is `0`, from the getter of the
   field named by `SkipBytes.fieldName()` (`String fieldName() default ""`,
-  `int value() default 0`). The skip is exact (issue 10): the loader loops until precisely
+  `int value() default 0`; a negative `byte`/`short` counter is read as an unsigned value
+  of the width of its type, like a `ContainerSize` counter). The skip is exact
+  (issue 10): the loader loops until precisely
   the configured number of bytes is consumed, falling back to reading and discarding a byte
   when the stream's `skip()` legally answers `0`, and an end of stream inside the padding
   always fails the load with a stream-EOF-marked `FieldReadException` — even in front of an
@@ -183,7 +186,7 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/Loader.java - `Object load() throws FieldReadException`
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - builds the ordered field array
 - src/main/java/annotate4j/core/bin/annotation/ContainerSize.java - container length metadata
-- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the dumper and the validator (issue 16)
+- src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the dumper and the validator (issue 16), and the unsigned reading of counter values shared by the loader and the dumper (u1 for a `byte` counter, u2 for a `short` counter)
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - generic container type argument resolution rules shared with the validators (issue 18)
 - src/main/java/annotate4j/core/bin/annotation/Inject.java - value injection metadata (repeatable)
 - src/main/java/annotate4j/core/bin/annotation/InjectContainer.java - container for repeated `Inject` annotations
@@ -201,6 +204,7 @@ injects the values through the JavaBean setters.
 - src/test/java/annotate4j/core/tests/loader/HostileArrayAllocationTest.java - TestNG test: a count of `Integer.MAX_VALUE` taken from the stream is a managed `FieldReadException` for a sized array and for a fixed-size `String`, not an `OutOfMemoryError`
 - src/test/java/annotate4j/core/tests/loader/HostileContainerSizeTest.java - TestNG test: the allocation guards (JVM array-length limit, heap bound) and the optional element limit `setMaxContainerElements` on arrays, lists, maps, a fixed-size `String` and the whole clone tree
 - src/test/java/annotate4j/core/tests/loader/GetContainerSizeBridgeTest.java - TestNG test: the deprecated `getContainerSize(Field)` bridge keeps the earlier semantics for the loader subclass of annotate4j-classfile
+- src/test/java/annotate4j/core/tests/loader/ShortCounterContainerSizeTest.java - TestNG test: a `short` `@ContainerSize` / `@SkipBytes` counter is read as an unsigned short (u2) — 32768..65535 elements, the boundary `(short) -1` = 65535, the corrector added after the reinterpretation — while a `byte` counter stays an unsigned byte and a negative `int`/`long` counter stays an error
 - src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: `OutputStreamBuilder(null)` and the null arguments of `injectVariable` are rejected or skipped without a bare `NullPointerException`
 
 ### Related Functions
@@ -398,10 +402,20 @@ container field and the null value (issue 26 — previously the code fell throug
 counter value raises `WrongContainerSizeFieldTypeException`, which exposes the
 container field name, the actual counter type and the counter field name through its
 getters and message (issue 26 — previously the constructor lost the container name, so
-the message ended with "for container null"). A raw counter value in the range -1 to -255 is the
-sign-extended form of an unsigned byte counter and is first reinterpreted with `raw & 0xFF`
-(so -56 becomes 200); `corrector()` is added after this reinterpretation, and a negative total
-raises `FieldReadException("Negative container size ...")`. With `untilEof() = true` — which
+the message ended with "for container null"). A negative raw counter value is the
+sign-extended form of an unsigned counter and is first reinterpreted with the width of the
+type of the counter value, through the one rule shared with the dumper
+(`ContainerSizeHelper.unsignedCounterValue(long, Number)`): a `byte`/`Byte` counter as an
+unsigned byte (`raw & 0xFF`, so -56 becomes 200), a `short`/`Short` counter as an unsigned
+short (`raw & 0xFFFF`, so -25536 becomes 40000); a negative counter of any other numeric
+type (`int`, `long`, ...) is not reinterpreted. `corrector()` is added after this
+reinterpretation, and a negative total raises
+`FieldReadException("Negative container size ...")`. Behaviour change to note: the
+reinterpretation used to depend on the value alone — every negative counter in the range
+-1 to -255 was read as an unsigned byte whatever its type — so a `short` counter in that
+range is now read as an unsigned short (-200 is 65336 elements, formerly 56), and a
+negative counter of another numeric type in that range is now rejected as a negative size
+instead of being read as an unsigned byte. With `untilEof() = true` — which
 can not be combined with `value()`/`fieldName()`/`corrector()` — the spec carries the `UNTIL_EOF` mode (and
 no meaningful size). The mode comes straight from the annotation and the numeric size never
 selects the EOF semantics (issue 04): a fixed or counter size of `Long.MAX_VALUE` stays a
@@ -476,8 +490,11 @@ the per-instance
 cached as a `null` value and a `containsKey` test distinguishes "not looked up yet" from "no
 annotation", so the lookup costs one reflection call per field and yields `0`. A non-zero
 `SkipBytes.value()` wins; `0` falls back to the getter of `fieldName()`, whose numeric result is
-used as the count (a negative value in the range -1 to -255 is likewise reinterpreted as an
-unsigned byte with `l & 0xFF`). A negative literal or resolved count, a missing counter getter
+used as the count (a negative counter is read with the same rule as a `ContainerSize`
+counter, `ContainerSizeHelper.unsignedCounterValue(long, Number)`: a `byte`/`Byte` counter
+as an unsigned byte with `& 0xFF`, a `short`/`Short` counter as an unsigned short with
+`& 0xFFFF`; a negative counter of any other numeric type is not reinterpreted). A negative
+literal or resolved count, a missing counter getter
 and a non-numeric counter value are configuration errors rejected with a `FieldReadException`
 (issue 10) — never a silent zero skip; the dumper applies the same rules.
 
