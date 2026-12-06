@@ -501,8 +501,16 @@ with no matching setter on the target class is skipped with a `WARNING` logged b
 `InputStreamLoader` naming the field (issue 13 — previously the `NoSuchMethodException` was
 swallowed silently, so a typo in `@Inject.fieldName` was undiscoverable), while
 `IllegalAccessException` / `InvocationTargetException` still raise
-`ResolveException`. `GenericLoader.readClassInstance` calls `InputStreamLoader.injectVariable(obj,
-injectedVariable)` on every newly created nested instance while `isNeedInjection` is set; a
+`ResolveException`. The WARNING is logged once per field name and target class per loader tree
+(plan task 5.2): the class, not the instance, decides whether the setter exists, so the
+repetitions for further instances of the same class added no information — a `jrt:/java.base`
+sweep logged about 1.7 million identical WARNING lines per load before the deduplication.
+`GenericLoader.readClassInstance` calls `InputStreamLoader.injectVariable(obj,
+injectedVariable, warnedInjections)` on every newly created nested instance while
+`isNeedInjection` is set; `warnedInjections` is the warn-once set shared by every clone of the
+load tree (like `countingStream`), so the first occurrence of a pair still logs. A direct call
+of the public two-argument `injectVariable` uses a fresh set per call and therefore warns once
+per pair per call. The `null`-value WARNING is not deduplicated. A
 `ResolveException` raised there aborts the load — it is wrapped in
 `FieldReadException("Can not inject variables into " + clazz.getName(), e)` (issue 12) instead of
 being printed to stderr while the load continued with injection-dependent fields left at their

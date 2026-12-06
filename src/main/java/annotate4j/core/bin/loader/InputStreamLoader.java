@@ -264,9 +264,25 @@ public class InputStreamLoader extends GenericLoader {
      * {@code LinkedList} value, and the most specific matching setter wins. A key with no
      * matching setter is skipped with a {@code WARNING} naming the field: a target class is
      * not required to accept every injected variable, but a typo in {@code @Inject.fieldName}
-     * must not stay silent.
+     * must not stay silent. During a load the WARNING is logged once per (field name,
+     * target class) pair per loader tree (plan task 5.2 — the load path passes the shared
+     * warn-once set to the package-private overload): the first occurrence still logs, the
+     * repetitions for further instances of the same class added no information. A direct
+     * call of this method has no load tree to share that state with, so it warns once per
+     * pair per call.
      */
     public static void injectVariable(Object injectable, Map<String, Object> injectedVariable) throws ResolveException {
+        injectVariable(injectable, injectedVariable, new HashSet<>());
+    }
+
+    /**
+     * The load-path overload of {@link #injectVariable(Object, Map)}: {@code warnedInjections}
+     * is the warn-once state shared by every clone of one loader tree (plan task 5.2), so
+     * the missing-setter WARNING of a (field name, target class) pair is logged for the
+     * first instance of the class only; the {@code null}-value WARNING is not deduplicated.
+     */
+    static void injectVariable(Object injectable, Map<String, Object> injectedVariable,
+                               Set<GenericLoader.InjectionWarningKey> warnedInjections) throws ResolveException {
         Objects.requireNonNull(injectable, "injectable must not be null");
         if (injectedVariable == null || injectedVariable.isEmpty()) {
             // nothing to inject
@@ -289,9 +305,14 @@ public class InputStreamLoader extends GenericLoader {
                 // the target class does not contain a setter for the variable that should be
                 // injected; it is the responsibility of the target class to implement it —
                 // the source of injection just declares that it is ready to provide the value,
-                // but a missing setter (e.g. a typo in @Inject.fieldName) must be diagnosable
-                log.warning("Can not inject variable '" + key + "' into "
-                        + injectable.getClass().getName() + ": no suitable setter found");
+                // but a missing setter (e.g. a typo in @Inject.fieldName) must be diagnosable.
+                // Logged once per (key, target class) pair per load tree (plan task 5.2):
+                // the class, not the instance, decides whether the setter exists, so the
+                // repetitions for further instances of the same class add no information
+                if (warnedInjections.add(new GenericLoader.InjectionWarningKey(key, injectable.getClass()))) {
+                    log.warning("Can not inject variable '" + key + "' into "
+                            + injectable.getClass().getName() + ": no suitable setter found");
+                }
                 continue;
             }
             try {

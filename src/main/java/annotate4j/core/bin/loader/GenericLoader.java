@@ -23,8 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.lang.reflect.*;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * @author Eugene Savin
@@ -137,6 +139,25 @@ public abstract class GenericLoader implements Loader, Cloneable {
      */
     record SetterKey(Class<?> targetType, Field field) {}
     protected final Map<SetterKey, Method> methodsByField = new HashMap<>();
+    /**
+     * Key of the warned-injection set (plan task 5.2): the missing-setter injection WARNING
+     * of issue 13 is logged once per (field name, target class) pair per load tree instead
+     * of once per injected instance — the class, not the instance, decides whether a setter
+     * exists, so the repetitions carried no information.
+     */
+    record InjectionWarningKey(String fieldName, Class<?> targetClass) {}
+    /**
+     * The (field name, target class) pairs whose missing-setter injection WARNING was
+     * already logged during this load (plan task 5.2): one load broadcasts the injected
+     * values to every nested instance, and every instance of a class without a matching
+     * setter produced the same WARNING line — about 1.7 million identical lines per load of
+     * a {@code jrt:/java.base} sweep, which also measurably slowed the load. Shared by every
+     * clone of the tree — {@code super.clone()} shares the set, like
+     * {@code countingStream} — so the FIRST occurrence of a pair still warns (a typo in
+     * {@code @Inject.fieldName} must not stay silent, issue 13) and only the repetitions
+     * for further instances of the same class are skipped.
+     */
+    final Set<InjectionWarningKey> warnedInjections = new HashSet<>();
     protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 
     boolean readClassInstance(Field f) throws FieldReadException {
@@ -435,7 +456,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             obj = clazz.getDeclaredConstructor().newInstance();
             if (isNeedInjection) {
                 try {
-                    InputStreamLoader.injectVariable(obj, injectedVariable);
+                    InputStreamLoader.injectVariable(obj, injectedVariable, warnedInjections);
                 } catch (ResolveException e) {
                     throw new FieldReadException("Can not inject variables into " + clazz.getName(), e);
                 }
@@ -1409,7 +1430,10 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * the same inherited {@code Field} (issue 11);</li>
      * <li>{@code nestingDepth} / {@code readByteCount} — the nesting-depth guard of issue
      * 02 and the progress counter of issue 01 measure the whole load tree, so every clone
-     * shares the same counter arrays.</li>
+     * shares the same counter arrays;</li>
+     * <li>{@code warnedInjections} — the warn-once state of the missing-setter injection
+     * WARNING (plan task 5.2) spans the whole load tree, so every clone shares the same
+     * set and a pair warns once per load, not once per injected instance.</li>
      * </ul>
      * {@code injectedVariable} is NOT shared (issue 13): the clone receives a copy
      * ({@code new HashMap<>(injectedVariable)}), so the child loader sees every value its

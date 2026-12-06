@@ -140,7 +140,10 @@ injects the values through the JavaBean setters.
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation), and a key with no matching setter on the
   target class is skipped with a `WARNING` naming the field instead of failing the load
-  (issue 13); a `null` value in the map can not be injected and is skipped the same way. When several assignable setters remain and none is the most specific (their
+  (issue 13); during a load the WARNING is logged once per field name and target class of
+  the load tree (plan task 5.2) — the first occurrence still logs, the repetitions for
+  further instances of the same class added no information; a `null` value in the map can
+  not be injected and is skipped the same way (its WARNING is not deduplicated). When several assignable setters remain and none is the most specific (their
   parameter types are incomparable, e.g. `Serializable` vs `Comparable` for a `String`
   value), the injection fails with a `ResolveException` naming the field and listing the
   candidate signatures instead of invoking an arbitrary overload — the reflection order of
@@ -518,7 +521,14 @@ resolves the setter for each key by exact value type first, then by scanning the
 setters of that name for an assignable parameter type (boxed for primitives), preferring the most
 specific match; a key with no matching setter — a target class is not required to implement a
 setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
-naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13). If several
+naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13). On the load path
+(`GenericLoader.readNestedClassInstance`) the WARNING is logged once per field name and target
+class per loader tree (plan task 5.2): `readNestedClassInstance` passes the warn-once set shared
+by every clone of the tree to a package-private overload of `injectVariable`, and only the first
+instance of a class without the setter logs — the repetitions added no information (a
+`jrt:/java.base` sweep logged about 1.7 million identical lines per load before). A direct call
+of the public two-argument `injectVariable` has no load tree to share that state with, so it
+warns once per pair per call. If several
 assignable candidates remain and none of them is the most specific (incomparable parameter
 types, e.g. `Serializable` and `Comparable` both accepting a `String` value),
 `findInjectionSetter` throws a `ResolveException` naming the field and listing the sorted
