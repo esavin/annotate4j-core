@@ -27,8 +27,11 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>{@link MemberCache#orderedFields} is also called directly for the cases
  * {@code FieldsBuilder.buildFields} never forwards to it: a parent class that is the instance
- * class itself and {@code null} arguments — and for the precondition both entry points
- * share, that the parent class must be {@code Object} or an ancestor of the instance class.
+ * class itself and {@code null} arguments — for the precondition both entry points share,
+ * that the parent class must be {@code Object} or an ancestor of the instance class — and
+ * for a parent class that is an ancestor of the instance class without being on its
+ * superclass chain: an interface the class implements, or — for an array class — the array
+ * of a supertype of its element type.
  *
  * @author Eugene Savin
  */
@@ -378,6 +381,76 @@ public class MemberCacheCountersTest {
                 "a primitive declares no field, and Object is still a legal parent for it");
     }
 
+    /**
+     * A parent class may be an ancestor of the instance class without being on its
+     * superclass chain: an interface the class implements. The precondition holds, but the
+     * walk up the hierarchy never meets the parent and ends at {@code Object}. The whole
+     * chain is ordered, and the check of the parent is not repeated inside the walk: asked
+     * for the superclass of the class, with the interface as the parent, it would reject a
+     * pair the caller never asked for. Exactly the classes below {@code Object} get an
+     * entry — {@code Object} declares no field, so no entry keyed by the interface lands in
+     * the map of {@code Object}.
+     */
+    @Test
+    public void testInterfaceParentOutsideTheSuperclassChainOrdersTheWholeChain() {
+        // an interface the asked class implements itself
+        Assert.assertEquals(fieldNames(MemberCache.orderedFields(ContractChild.class, OwnContract.class)),
+                new String[]{"child", "base"}, "the whole chain below an interface the class implements");
+        // an interface only its superclass implements
+        Assert.assertEquals(fieldNames(MemberCache.orderedFields(ContractChild.class, Contract.class)),
+                new String[]{"child", "base"}, "the whole chain below an interface inherited from the superclass");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 4L,
+                "two entries per interface parent — the asked class and its superclass — and none for the level of Object");
+        Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 4L,
+                "the one declared field of each of the two classes, once per interface parent");
+        Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "both declared fields carry @FieldOrder");
+    }
+
+    /**
+     * An array class is a legal parent of an array class as well: the array of a supertype
+     * of the element type is an ancestor that is not on the superclass chain. An array
+     * declares no field, so the whole chain below such a parent is empty. The superclass
+     * of an array class is {@code Object}: the only entry is the asked class itself, and
+     * the walk stops there instead of asking {@code Object} for the array parent.
+     */
+    @Test
+    public void testArrayParentOutsideTheSuperclassChainIsALegalParent() {
+        // the array of a supertype of the element type
+        Assert.assertEquals(MemberCache.orderedFields(ContractChild[].class, Object[].class).length, 0,
+                "Object[] is an ancestor of ContractChild[] outside its superclass chain");
+        // the array of an interface the element type implements
+        Assert.assertEquals(MemberCache.orderedFields(ContractChild[].class, Contract[].class).length, 0,
+                "Contract[] is an ancestor of ContractChild[] outside its superclass chain");
+        // a two-dimensional array class: also an array of a supertype of its element type
+        Assert.assertEquals(MemberCache.orderedFields(ContractChild[][].class, Object[].class).length, 0,
+                "Object[] is an ancestor of ContractChild[][] outside its superclass chain");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 3L,
+                "one entry per asked pair: the array class itself, never the level of Object above it");
+        Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 0L, "an array declares no field");
+        Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "an array declares no field");
+    }
+
+    /**
+     * Two calls for one class pair return two arrays — the array is copied for every
+     * caller — whose elements are the same {@code Field} objects: the fields are looked up
+     * once, with the entry, and every later call for the pair gets those very objects.
+     * Only this much holds: an entry computed for another parent class may hold another
+     * {@code Field} object for the same declared field, so a caller keyed by
+     * {@code Field} may compare by identity inside one class pair only.
+     */
+    @Test
+    public void testTheSameClassPairAnswersTheSameFieldObjects() {
+        Field[] first = MemberCache.orderedFields(ReusedRecord.class, Object.class);
+        Assert.assertEquals(fieldNames(first), new String[]{"first", "later"},
+                "precondition: the ordered fields of the record");
+
+        assertSameFields(first, MemberCache.orderedFields(ReusedRecord.class, Object.class),
+                "two calls of MemberCache.orderedFields for one class pair");
+        // the library path asks the same pair, (ReusedRecord, Object)
+        assertSameFields(first, FieldsBuilder.buildFields(new ReusedRecord(), null),
+                "FieldsBuilder.buildFields without a parent asks the same pair");
+    }
+
     /** An interface has no superclass: only its own declared fields are examined. */
     @Test
     public void testAClassWithoutASuperclassIsOrderedOnItsOwn() {
@@ -386,6 +459,15 @@ public class MemberCacheCountersTest {
         Assert.assertEquals(MemberCache.fieldsComputed.sum(), 1L, "one entry for the interface");
         Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 2L, "its two declared fields");
         Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 1L, "the constant without @FieldOrder");
+    }
+
+    private static void assertSameFields(Field[] expected, Field[] actual, String what) {
+        Assert.assertNotSame(expected, actual, what + ": every call must return an array of its own");
+        Assert.assertEquals(fieldNames(actual), fieldNames(expected), what + ": the same fields in the same order");
+        for (int i = 0; i < expected.length; i++) {
+            Assert.assertSame(expected[i], actual[i],
+                    what + ": element " + i + " must be the same Field object on every call");
+        }
     }
 
     private static void assertDuplicateIsNotCached(Object instance, String expectedMessage) {
@@ -613,6 +695,45 @@ public class MemberCacheCountersTest {
         @FieldOrder(index = 1)
         int CONSTANT = 1;
         int HELPER = 2;
+    }
+
+    /**
+     * An ancestor of {@link ContractChild} and {@link ContractBase} that is not on their
+     * superclass chain. The pairs of these classes — and of the array classes built on
+     * them — with a parent class outside the superclass chain belong to two tests alone
+     * (the interface parent and the array parent), so the exact numbers of either hold in
+     * any test order.
+     */
+    public interface Contract {
+    }
+
+    /** Implemented by {@link ContractChild} itself; {@link ContractBase} does not implement it. */
+    public interface OwnContract {
+    }
+
+    /** Implements the contract only; the asked class inherits it from here. */
+    public static class ContractBase implements Contract {
+        @FieldOrder(index = 2)
+        private int base;
+    }
+
+    public static class ContractChild extends ContractBase implements OwnContract {
+        @FieldOrder(index = 1)
+        private int child;
+    }
+
+    /**
+     * Its one class pair, below {@code Object}, belongs to
+     * {@link #testTheSameClassPairAnswersTheSameFieldObjects} alone: the test reads no
+     * counter, but it must not warm the pairs of the tests that do.
+     */
+    public static class ReusedRecord {
+        @FieldOrder(index = 2)
+        private int later;
+        @FieldOrder(index = 1)
+        private int first;
+        /** A field without {@code @FieldOrder}: examined with the entry, never returned. */
+        private String helper;
     }
 
     /**

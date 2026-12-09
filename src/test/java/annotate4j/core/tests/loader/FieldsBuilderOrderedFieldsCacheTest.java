@@ -30,7 +30,11 @@ import java.util.List;
  * entries. That recursion must not re-enter the map being computed (a
  * {@code ConcurrentHashMap.computeIfAbsent} recursing into its own map fails with
  * "Recursive update"), and the order of the whole chain and of every part of it below a
- * parent class must stay the same.</li>
+ * parent class must stay the same;</li>
+ * <li>the contract of {@code buildFields} holds for every legal parent, also for one that
+ * is an ancestor of the instance class without being on its superclass chain (an array of
+ * a supertype of the element type): the check of the parent runs once, before the cache,
+ * and is not repeated by the walk up the hierarchy, which ends at {@code Object}.</li>
  * </ul>
  *
  * @author Eugene Savin
@@ -41,6 +45,7 @@ public class FieldsBuilderOrderedFieldsCacheTest {
     private static final String[] WHOLE_CHAIN = {"b", "c", "a"};
     private static final String[] BELOW_GRANDPARENT = {"b", "c"};
     private static final String[] BELOW_PARENT = {"c"};
+    private static final String[] NO_FIELDS = {};
 
     @Test
     public void testWritingIntoTheReturnedArrayDoesNotReachTheNextCall() {
@@ -142,6 +147,60 @@ public class FieldsBuilderOrderedFieldsCacheTest {
         Assert.assertEquals(child.getA(), 10, "the grandparent field read before the switch must survive it");
         Assert.assertEquals(child.getC(), 30, "the field below the parent class is read after the switch");
         Assert.assertEquals(in.available(), 0, "the load must consume exactly one record");
+    }
+
+    /**
+     * A parent class may be an ancestor of the instance class without being on its
+     * superclass chain: for an array, every array of a supertype of its element type is
+     * one. The Javadoc of {@code buildFields} makes such a parent legal ("not an instance
+     * of a class in {@code instance}'s hierarchy" is the only rejected case). The walk up
+     * the hierarchy never meets that parent and ends at {@code Object}; an array declares
+     * no field, so the result is empty — the same answer as without the cache.
+     */
+    @Test
+    public void testParentArrayOutsideTheSuperclassChainIsALegalParent() {
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new String[0], new Object[0])), NO_FIELDS,
+                "Object[] is an ancestor of String[] outside its superclass chain");
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new int[2][], new Object[0])), NO_FIELDS,
+                "Object[] is an ancestor of int[][] outside its superclass chain");
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new String[0], new CharSequence[0])), NO_FIELDS,
+                "CharSequence[] is an ancestor of String[] outside its superclass chain");
+    }
+
+    /**
+     * The same through the loader: a load continued below such a parent object has nothing
+     * to read below it and returns the instance it was given.
+     */
+    @Test
+    public void testLoadWithAParentArrayOutsideTheSuperclassChainReturnsTheInstance() throws Exception {
+        String[] structure = new String[0];
+        Object loaded = new InputStreamLoader(new ByteArrayInputStream(new byte[0]), structure)
+                .load(structure, new Object[0]);
+        Assert.assertSame(loaded, structure,
+                "a load below a legal parent outside the superclass chain must return the instance");
+    }
+
+    /**
+     * A {@code null} instance is rejected with the documented
+     * {@code IllegalArgumentException}, never with a bare {@code NullPointerException}
+     * from the resolution of the instance class or from the cache. The instance is checked
+     * before the parent: a parent outside the hierarchy changes nothing.
+     */
+    @Test
+    public void testNullInstanceIsRejectedWithTheDocumentedException() {
+        assertNullInstanceRejected(null, "no parent");
+        assertNullInstanceRejected(new Object(), "an Object instance as the parent");
+        assertNullInstanceRejected("not a parent", "a parent outside the hierarchy");
+    }
+
+    private static void assertNullInstanceRejected(Object parent, String parentDescription) {
+        try {
+            FieldsBuilder.buildFields(null, parent);
+            Assert.fail("a null instance must be rejected (" + parentDescription + ")");
+        } catch (IllegalArgumentException e) {
+            Assert.assertEquals(e.getMessage(), "instance must not be null",
+                    "the message for " + parentDescription);
+        }
     }
 
     private static String[] fieldNames(Field[] fields) {
