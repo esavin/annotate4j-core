@@ -60,6 +60,9 @@ public class FieldsBuilder {
             return new Field[0];
         }
         Field[] fs = instanceClass.getDeclaredFields();
+        // SEAM of the loader performance plan (task A.1): the uncached walk counts what the
+        // cache of task A.2 must save
+        MemberCache.fieldsComputed.increment();
 
         Class<?> superClass = instanceClass.getSuperclass();
         Field[] parentFields = (superClass == null || superClass == parentClass)
@@ -82,6 +85,11 @@ public class FieldsBuilder {
         Map<Integer, Field> m = new TreeMap<Integer, Field>();
         for (int i = 0; i < ff.length; i++) {
             Field f = ff[i];
+            if (i >= parentFields.length) {
+                // SEAM: a declared field of this class is examined (the inherited ones were
+                // examined by the recursive call)
+                MemberCache.declaredFieldsExamined.increment();
+            }
             try {
                 int index = ReflectionHelper.getOrder(instanceClass, f);
                 Field prev = m.put(index, f);
@@ -91,6 +99,8 @@ public class FieldsBuilder {
                             + "' in class " + f.getDeclaringClass().getName());
                 }
             } catch (OrderNotSpecifiedException e) {
+                // SEAM: a field without the annotation
+                MemberCache.unorderedFieldsExamined.increment();
                 // no @FieldOrder on this field: it is not an ordered field, so the loader
                 // does not read it
             }
