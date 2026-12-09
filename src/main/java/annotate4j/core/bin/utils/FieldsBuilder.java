@@ -55,10 +55,9 @@ public class FieldsBuilder {
         }
         Class<?> instanceClass = (instance instanceof Class) ? (Class<?>) instance : instance.getClass();
         Class<?> parentClass = (parent == null) ? Object.class : parent.getClass();
-        if (parentClass != Object.class && !parentClass.isAssignableFrom(instanceClass)) {
-            throw new IllegalArgumentException("parent class " + parentClass.getName()
-                    + " is not an ancestor of " + instanceClass.getName());
-        }
+        // checked here, before the cache is touched (issue 09) — by the one check that
+        // MemberCache.orderedFields applies as well, so the exception and its text exist once
+        MemberCache.checkParent(instanceClass, parentClass);
         // a parent object of the SAME class as the instance (e.g. after a self-switch):
         // nothing is declared below the class itself, so the walk ends here without
         // touching the cache or the declared fields (issue 25)

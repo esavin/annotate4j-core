@@ -26,7 +26,11 @@ import java.util.concurrent.atomic.LongAdder;
  * <p><b>For how long.</b> For the life of the class. The entries live in a
  * {@link ClassValue}: one map per instance class, keyed by the parent class. An entry
  * therefore dies together with its class, and no static state pins a class or its
- * classloader.
+ * classloader. One precondition keeps that true for every entry: the parent class is
+ * {@link Object} or an ancestor of the instance class. {@link #orderedFields} rejects any
+ * other parent before the cache is touched — an entry keyed by a foreign class in the map
+ * of a class that never dies ({@code Object} at the top of an endless walk, or a primitive
+ * asked for itself) would keep that class and its classloader alive forever.
  *
  * <p><b>Thread safety.</b> The cache may be used from any number of threads at once. An
  * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so the computation
@@ -92,13 +96,19 @@ public final class MemberCache {
      * inherited ones. The result is a fresh copy of the cached array: the caller may
      * modify it.
      *
-     * <p>The relation of the two classes is not checked here —
-     * {@code FieldsBuilder.buildFields} has already rejected a parent object that is not an
-     * ancestor of the instance class. A parent class that is the instance class itself ends
-     * the walk before anything else: nothing is declared below the class itself (issue 25),
-     * so the result is empty and neither the cache nor the declared fields are touched. A
-     * parent class that is not an ancestor never ends the walk, so the whole hierarchy is
-     * ordered.
+     * <p>The parent class must be {@link Object} or an ancestor of {@code instanceClass};
+     * any other parent class is rejected before the cache is touched, with the same
+     * {@link IllegalArgumentException} that {@code FieldsBuilder.buildFields} throws for a
+     * parent object outside the hierarchy (one check for both entry points). The
+     * precondition exists for the lifetime promised in the class comment: without it the
+     * walk would never meet its boundary and would store an entry keyed by the foreign
+     * class in the map of a class that never dies — {@code Object} at the top of the walk,
+     * or a primitive asked for itself — keeping the foreign class and its classloader
+     * alive forever.
+     *
+     * <p>A parent class that is the instance class itself ends the walk before anything
+     * else: nothing is declared below the class itself (issue 25), so the result is empty
+     * and neither the cache nor the declared fields are touched.
      *
      * @param instanceClass the class whose ordered fields below {@code parentClass} are returned
      * @param parentClass   the class whose own fields and whose ancestors' fields are
@@ -106,18 +116,37 @@ public final class MemberCache {
      * @return a new array with the ordered fields, empty when nothing is declared below
      *         {@code parentClass}
      * @throws NullPointerException if {@code instanceClass} or {@code parentClass} is {@code null}
+     * @throws IllegalArgumentException if {@code parentClass} is neither {@link Object} nor
+     *         an ancestor of {@code instanceClass}; nothing is touched then
      * @throws IllegalStateException if two of the fields share a {@link FieldOrder} index;
      *         nothing is cached then, the next call throws again
      */
     public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass) {
         Objects.requireNonNull(instanceClass, "instanceClass must not be null");
         Objects.requireNonNull(parentClass, "parentClass must not be null");
+        checkParent(instanceClass, parentClass);
         if (instanceClass == parentClass) {
             return new Field[0];
         }
         Field[] cached = ORDERED_FIELDS.get(instanceClass)
                 .computeIfAbsent(parentClass, key -> computeOrderedFields(instanceClass, key));
         return cached.clone();
+    }
+
+    /**
+     * Checks the precondition of both entry points of the cache,
+     * {@link #orderedFields} and {@code FieldsBuilder.buildFields}: {@code parentClass}
+     * must be {@link Object} or an ancestor of {@code instanceClass}. Each of them calls
+     * this method before it touches the cache, so the check and its message exist once.
+     *
+     * @throws IllegalArgumentException if {@code parentClass} is neither {@link Object} nor
+     *         an ancestor of {@code instanceClass}
+     */
+    static void checkParent(Class<?> instanceClass, Class<?> parentClass) {
+        if (parentClass != Object.class && !parentClass.isAssignableFrom(instanceClass)) {
+            throw new IllegalArgumentException("parent class " + parentClass.getName()
+                    + " is not an ancestor of " + instanceClass.getName());
+        }
     }
 
     /**
