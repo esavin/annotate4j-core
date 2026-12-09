@@ -97,22 +97,60 @@ what matters.
 **File:** src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java
 **Purpose:** turn a class plus its parent object into the ordered `Field[]` the loader iterates.
 `buildFields(Object instance, Object parent)` merges the declared fields of the class with those
-of its superclass chain, keeps only fields carrying `FieldOrder`
-(`ReflectionHelper.getOrder` throws `OrderNotSpecifiedException` for the rest) and sorts them by
-index in a `TreeMap`. Two fields sharing the same `@FieldOrder` index make `buildFields` throw
-`IllegalStateException` naming both fields and the class (a duplicate would otherwise silently
-drop one field and desynchronize the stream). The result is not cached (issue 09):
-`buildFields` runs once per structure per load, so the reflection cost is small next to the
-stream I/O, while the old static cache keyed by class-name strings collided for same-named
-classes from different classloaders and pinned every loaded class (and its classloader)
-forever. `buildFields` fails fast with `IllegalArgumentException` when the parent object is
+of its superclass chain, keeps only fields carrying `FieldOrder` and orders them by index
+(`Field.getAnnotation(FieldOrder.class) == null` marks the rest). Two fields sharing the same
+`@FieldOrder` index make `buildFields` throw `IllegalStateException` naming both fields and the
+class (a duplicate would otherwise silently drop one field and desynchronize the stream).
+`buildFields` fails fast with `IllegalArgumentException` when the parent object is
 not an ancestor of the instance class (previously a bare `NullPointerException` deep in the
 recursion). The method is called with the *parent object* so that, after a class switch, only
-the fields not yet read are returned (the recursive walk stops when it reaches the parent
+the fields not yet read are returned (the walk stops when it reaches the parent
 object's class, by class identity). A parent object of the SAME class as the instance —
 reachable through a self-switch — yields an empty array (issue 25): nothing is declared
 below the class itself, so the already-read fields are never returned twice.
 `buildFields(Class clazz)` is the simpler variant used by the validator (a `Set<Field>`).
+
+The ordered field array is cached (loader performance plan, stage A). `buildFields` runs once
+per nested object of a load — about a thousand times per class file of a non-trivial format —
+so walking the hierarchy and examining every declared field on each call dominated the
+profile of a load. The method checks its arguments and answers the same-class case first;
+everything else is delegated to `MemberCache.orderedFields(instanceClass, parentClass)`, which
+computes the array once per (instance class, parent class) pair (next component).
+
+### Ordered-field cache (`MemberCache`)
+**File:** src/main/java/annotate4j/core/bin/utils/MemberCache.java
+**Purpose:** compute the ordered field arrays once per (instance class, parent class) pair and
+reuse them for the life of the classes; the home of the reflection caches of the loader
+performance plan (stage A: the ordered field arrays).
+**API / Interface:**
+```java
+public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass)
+```
+- **Storage.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per instance
+  class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
+  as its class and dies with it — no static state pins a class or its classloader.
+- **One entry per pair, computed at most once.** An entry is created only by
+  `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
+  threads that meet the same pair at the same time get one computation and the same array.
+- **Superclass levels come from their own entries.** The entry of a class takes the ordered
+  fields of its superclasses from `orderedFields(superClass, parentClass)` instead of walking
+  them again. Every class has a map of its own and a class hierarchy has no cycles, so the
+  computation never re-enters the map it is running in (`computeIfAbsent` would reject that
+  with "Recursive update"). The union is examined with the inherited fields first and the
+  declared fields of the class after them, so the duplicate-index message is the same as
+  without the cache.
+- **No exceptions on the hot path.** A field without `@FieldOrder` is a plain result of
+  `Field.getAnnotation`, not a thrown and caught pair of exceptions.
+- **The caller may modify the returned array.** Every call returns a fresh copy of the cached
+  array, which is never modified after it is stored.
+- **Failures are not cached.** A duplicate `@FieldOrder` index throws a newly built
+  `IllegalStateException` on every call: a computation that throws records no entry.
+- **Checks stay before the cache.** `FieldsBuilder.buildFields` rejects a `null` instance and a
+  parent that is not an ancestor and answers a parent of the same class before the cache is
+  touched, with the same exceptions as before the cache.
+- **Counters.** The package-private static counters `fieldsComputed`,
+  `declaredFieldsExamined` and `unorderedFieldsExamined` (reset by `resetCounters()`) are read
+  by the tests and the audit of the plan; nothing in the library resets them.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -569,13 +607,24 @@ defaults.
   the instance's runtime class. Clones created for nested structures share the maps of their
   creator, so the caches live exactly as long as one load tree; because of that sharing, the
   setter-cache key is the `SetterKey` record (runtime class + `Field`), which keeps sibling
-  subclasses of one load tree from contaminating each other's entries (issue 11).
-- **No static field cache in `FieldsBuilder`** — `buildFields(Object, Object)` computes the
-  ordered field array on every call (issue 09). The old static cache keyed by class-name pairs
+  subclasses of one load tree from contaminating each other's entries (issue 11). This
+  decision is about the setter and annotation lookups of a load tree; the ordered field
+  arrays are cached apart from it, JVM-wide and keyed by `Class` (the decision "Ordered fields
+  cached by `Class`, for the life of the class" below).
+- **Ordered fields cached by `Class`, for the life of the class** —
+  `buildFields(Object, Object)` runs once per nested object of a load, so its result is computed
+  once per (instance class, parent class) pair and kept in `MemberCache`: a `ClassValue` with
+  one `ConcurrentHashMap` per instance class, keyed by the parent class. This does not bring
+  back the static cache removed for issue 09 — that one was keyed by class-name pairs and
   handed a class loaded by one classloader the `Field[]` of a same-named class
   loaded by another classloader, pinned every loaded class and its classloader forever, and
   threw a bare `NullPointerException` when the parent object was not an ancestor of the
-  instance class; the per-call reflection cost is small next to the I/O of the load itself.
+  instance class. The cache is keyed by the `Class` objects themselves, an entry dies together
+  with its class, and the parent check runs in `buildFields` before the cache is touched. An
+  entry is created only by `computeIfAbsent`, so a pair is computed at most once however many
+  threads meet it; every call returns a fresh copy of the cached array; and a failed
+  computation (a duplicate `@FieldOrder` index) records nothing, so it throws again on every
+  call with the same message.
 - **Optional delegation** — `StructureDescriptor.getLoader` / `getDumpBuilder` return `null` to
   select the standard implementation, keeping format-specific loaders out of the core.
 - **Annotation-driven dispatch** — `readField` tries numeric read, then container (`List`, array,
@@ -702,6 +751,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
 - src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - ordered field arrays cached per (instance class, parent class) pair, keyed by `Class`
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup
@@ -719,5 +769,5 @@ defaults.
 - src/main/java/annotate4j/core/bin/exceptions/FieldReadException.java - read failure with partial instance and stream-EOF marker
 
 ---
-*Last updated: 2026-12-06*
+*Last updated: 2026-12-10*
 *Areas: annotate4j-core, annotate4j.core.bin*

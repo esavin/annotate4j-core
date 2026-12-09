@@ -25,6 +25,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * this test class and requested by no other test, and the class pairs of one such test are
  * requested by no other test method either, so the numbers hold in any test order.
  *
+ * <p>{@link MemberCache#orderedFields} is also called directly for the cases
+ * {@code FieldsBuilder.buildFields} never forwards to it: a parent class that is the instance
+ * class itself, {@code null} arguments, and a parent class that is not an ancestor (the check
+ * lives in {@code buildFields}, before the cache).
+ *
  * @author Eugene Savin
  */
 public class MemberCacheCountersTest {
@@ -184,6 +189,62 @@ public class MemberCacheCountersTest {
         Assert.assertEquals(FieldsBuilder.buildFields(Child.class, new Child()).length, 0,
                 "nothing is declared below the class of the instance itself (issue 25)");
         assertNoCounters();
+    }
+
+    /**
+     * The public entry point of the cache answers the same-class case itself. It is
+     * reachable directly only ({@code FieldsBuilder.buildFields} returns before the cache),
+     * and without the check the walk would never meet its boundary and order the whole
+     * hierarchy.
+     */
+    @Test
+    public void testSameClassEndsTheWalkBeforeTheCache() {
+        Assert.assertEquals(MemberCache.orderedFields(Child.class, Child.class).length, 0,
+                "nothing is declared below the class itself (issue 25)");
+        assertNoCounters();
+    }
+
+    @Test
+    public void testNullArgumentsAreRejected() {
+        try {
+            MemberCache.orderedFields(null, Object.class);
+            Assert.fail("a null instance class must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("instanceClass"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        try {
+            MemberCache.orderedFields(Child.class, null);
+            Assert.fail("a null parent class must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("parentClass"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        assertNoCounters();
+    }
+
+    /**
+     * The check of the parent lives in {@code FieldsBuilder.buildFields}, before the cache.
+     * Asked directly for a class that is not an ancestor, the walk simply never meets its
+     * boundary: the whole hierarchy is ordered, up to and including {@code Object} itself,
+     * as the walk did before the cache.
+     */
+    @Test
+    public void testParentClassThatIsNotAnAncestorOrdersTheWholeHierarchy() {
+        Assert.assertEquals(fieldNames(MemberCache.orderedFields(Child.class, String.class)),
+                new String[]{"b", "c", "a"}, "a parent class that never ends the walk orders the whole hierarchy");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 4L,
+                "the entries of Child, Parent, Grandparent and Object, each below java.lang.String");
+    }
+
+    /** An interface has no superclass: only its own declared fields are examined. */
+    @Test
+    public void testAClassWithoutASuperclassIsOrderedOnItsOwn() {
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(WithOrderedConstant.class, null)),
+                new String[]{"CONSTANT"}, "only the constant with @FieldOrder is an ordered field");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 1L, "one entry for the interface");
+        Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 2L, "its two declared fields");
+        Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 1L, "the constant without @FieldOrder");
     }
 
     private static void assertDuplicateIsNotCached(Object instance, String expectedMessage) {
@@ -366,5 +427,12 @@ public class MemberCacheCountersTest {
     public static class DuplicateGrandchild extends DuplicateMiddle {
         @FieldOrder(index = 2)
         private int own;
+    }
+
+    /** An interface has no superclass; its constants are its declared fields. */
+    public interface WithOrderedConstant {
+        @FieldOrder(index = 1)
+        int CONSTANT = 1;
+        int HELPER = 2;
     }
 }
