@@ -27,8 +27,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>{@link MemberCache#orderedFields} is also called directly for the cases
  * {@code FieldsBuilder.buildFields} never forwards to it: a parent class that is the instance
- * class itself, {@code null} arguments, and a parent class that is not an ancestor (the check
- * lives in {@code buildFields}, before the cache).
+ * class itself and {@code null} arguments — and for the precondition both entry points
+ * share, that the parent class must be {@code Object} or an ancestor of the instance class.
  *
  * @author Eugene Savin
  */
@@ -130,6 +130,79 @@ public class MemberCacheCountersTest {
     }
 
     /**
+     * Several threads meet one class with different parent classes at the same time while
+     * other threads load another structure: the entry of a child below its grandparent —
+     * which needs the entry of the parent class below the grandparent — is computed while
+     * another thread asks for the entry of the same child below the parent, and a third one
+     * walks a different hierarchy. No request fails, every answer is the expected one (the
+     * loaded records equal the record of a sequential load), and the number of computations
+     * is exactly the number of class pairs met. That number does not depend on the
+     * interleaving: a pair is computed at most once, whatever the threads do at once.
+     */
+    @Test
+    public void testConcurrentRequestsWithDifferentParentsComputeEachClassPairOnce() throws Exception {
+        final int threadCount = 9;
+        final int requestsPerThread = 50;
+        final byte[] record = record(1, 2, 3);
+        final CountDownLatch start = new CountDownLatch(1);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        // per request: the field names of the chain below the grandparent (one third of the
+        // threads) or below the parent (another third), or the loaded record (the rest)
+        final String[][][] answers = new String[threadCount][requestsPerThread][];
+        final LoadedChild[][] loaded = new LoadedChild[threadCount][requestsPerThread];
+        Thread[] threads = new Thread[threadCount];
+        for (int i = 0; i < threadCount; i++) {
+            final int threadIndex = i;
+            threads[i] = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int j = 0; j < requestsPerThread; j++) {
+                        if (threadIndex % 3 == 0) {
+                            answers[threadIndex][j] = fieldNames(
+                                    FieldsBuilder.buildFields(new ChainChild(), new ChainGrandparent()));
+                        } else if (threadIndex % 3 == 1) {
+                            answers[threadIndex][j] = fieldNames(
+                                    FieldsBuilder.buildFields(new ChainChild(), new ChainParent()));
+                        } else {
+                            loaded[threadIndex][j] = (LoadedChild) load(record, new LoadedChild());
+                        }
+                    }
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            });
+            threads[i].start();
+        }
+        start.countDown();
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("concurrent requests must not fail", failure.get());
+        }
+
+        // the sequential load after the race: on the warm cache it computes nothing more
+        LoadedChild reference = (LoadedChild) load(record, new LoadedChild());
+        assertValues(reference, 3, 1, 2);
+        for (int i = 0; i < threadCount; i++) {
+            for (int j = 0; j < requestsPerThread; j++) {
+                if (i % 3 == 0) {
+                    Assert.assertEquals(answers[i][j], new String[]{"b", "c"}, "the chain below the grandparent");
+                } else if (i % 3 == 1) {
+                    Assert.assertEquals(answers[i][j], new String[]{"c"}, "the chain below the parent");
+                } else {
+                    Assert.assertNotNull(loaded[i][j], "every load of every thread must return its record");
+                    assertValues(loaded[i][j], 3, 1, 2);
+                }
+            }
+        }
+        // six class pairs: (ChainChild, ChainGrandparent) with (ChainParent, ChainGrandparent)
+        // inside it, (ChainChild, ChainParent), and the three levels of the loaded structure
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 6L,
+                "every class pair met by all the threads together must be computed exactly once");
+    }
+
+    /**
      * The parent class is part of the key: the same child class below the grandparent and
      * below the parent are entries of their own (two arrays and one array), computed once
      * however often they are asked for. These pairs are met by no load, so the numbers do
@@ -166,6 +239,42 @@ public class MemberCacheCountersTest {
                 new String[]{"middle"}, "the fields below the class with the duplicate");
         Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new DuplicateGrandchild(), new DuplicateMiddle())),
                 new String[]{"own"}, "the fields below the middle class");
+    }
+
+    /**
+     * A computation that fails computes no array and is not counted — whether the duplicate
+     * index is declared by the asked class itself or by a class above it, where the levels
+     * below never get to finish.
+     */
+    @Test
+    public void testFailedComputationIsNotCounted() {
+        for (int call = 1; call <= 3; call++) {
+            assertDuplicateIsNotCounted(new DuplicateInOneClass(), call);
+            assertDuplicateIsNotCounted(new DuplicateGrandchild(), call);
+        }
+    }
+
+    /**
+     * The entry of a class takes the ordered fields of its superclasses from their own
+     * entries: once the entry of the parent class exists, the entry of the child costs
+     * exactly one computation — the levels above are neither computed nor examined again.
+     */
+    @Test
+    public void testSuperclassEntryIsReusedNotRecomputed() {
+        // the parent class alone: its own entry and the one of the grandparent
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new ChainParent(), null)),
+                new String[]{"b", "a"}, "precondition: the entries of the parent and the grandparent class exist");
+        long computed = MemberCache.fieldsComputed.sum();
+        long declared = MemberCache.declaredFieldsExamined.sum();
+        Assert.assertEquals(computed, 2L, "precondition: two entries below the parent class");
+
+        Assert.assertEquals(fieldNames(FieldsBuilder.buildFields(new ChainChild(), null)),
+                new String[]{"b", "c", "a"}, "the whole chain");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum() - computed, 1L,
+                "the entry of the child must be the only computation: the entry of the parent class is reused");
+        Assert.assertEquals(MemberCache.declaredFieldsExamined.sum() - declared,
+                (long) ChainChild.class.getDeclaredFields().length,
+                "only the declared fields of the child class may be examined: the superclass levels are not walked again");
     }
 
     @Test
@@ -224,17 +333,49 @@ public class MemberCacheCountersTest {
     }
 
     /**
-     * The check of the parent lives in {@code FieldsBuilder.buildFields}, before the cache.
-     * Asked directly for a class that is not an ancestor, the walk simply never meets its
-     * boundary: the whole hierarchy is ordered, up to and including {@code Object} itself,
-     * as the walk did before the cache.
+     * The parent class must be {@code Object} or an ancestor of the instance class. The
+     * public entry point of the cache rejects any other parent before the cache is touched,
+     * with the same {@code IllegalArgumentException} as {@code FieldsBuilder.buildFields}
+     * for a parent object outside the hierarchy. The precondition keeps the promise of the
+     * class comment of {@link MemberCache}: without it the walk never meets its boundary and
+     * stores an entry keyed by the foreign class in the map of a class that never dies —
+     * {@code Object} at the top of the walk, or the primitive asked for itself — and so
+     * keeps the foreign class and its class loader alive forever.
      */
     @Test
-    public void testParentClassThatIsNotAnAncestorOrdersTheWholeHierarchy() {
-        Assert.assertEquals(fieldNames(MemberCache.orderedFields(Child.class, String.class)),
-                new String[]{"b", "c", "a"}, "a parent class that never ends the walk orders the whole hierarchy");
-        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 4L,
-                "the entries of Child, Parent, Grandparent and Object, each below java.lang.String");
+    public void testParentClassThatIsNotAnAncestorIsRejectedBeforeTheCache() {
+        // a structure class and a foreign parent class: the direct call names the pair
+        // exactly like the library path does
+        String libraryMessage = libraryForeignParentMessage(new Child());
+        Assert.assertEquals(libraryMessage,
+                "parent class java.lang.String is not an ancestor of " + Child.class.getName(),
+                "the message of FieldsBuilder.buildFields");
+        Assert.assertEquals(directForeignParentMessage(Child.class), libraryMessage,
+                "the direct call and the library path must throw the same message");
+
+        // a primitive as the instance class: here the map that never dies is its own
+        Assert.assertEquals(directForeignParentMessage(int.class),
+                "parent class java.lang.String is not an ancestor of int", "a primitive as the instance class");
+        // Object as the instance class: there is nothing above it at all
+        Assert.assertEquals(directForeignParentMessage(Object.class),
+                "parent class java.lang.String is not an ancestor of java.lang.Object",
+                "Object as the instance class");
+        assertNoCounters();
+    }
+
+    /**
+     * {@code Object} is a legal parent for every instance class. For a primitive only the
+     * explicit exemption of {@code Object} makes it one: a primitive has no superclass and
+     * no interface, so {@code Object.class.isAssignableFrom} is false for it. Nothing mortal
+     * can be pinned by such an entry — it sits in the map of the primitive itself and is
+     * keyed by {@code Object}.
+     */
+    @Test
+    public void testObjectIsALegalParentForEveryInstanceClass() {
+        Assert.assertFalse(Object.class.isAssignableFrom(int.class),
+                "precondition: a primitive is not assignable to Object");
+        Assert.assertEquals(MemberCache.orderedFields(int.class, Object.class).length, 0,
+                "a primitive declares no field, and Object is still a legal parent for it");
     }
 
     /** An interface has no superclass: only its own declared fields are examined. */
@@ -260,6 +401,44 @@ public class MemberCacheCountersTest {
             Assert.assertTrue(MemberCache.declaredFieldsExamined.sum() > declaredBefore,
                     "call " + call + " must examine the declared fields again: a failed computation is not cached");
         }
+    }
+
+    private static void assertDuplicateIsNotCounted(Object instance, int call) {
+        try {
+            FieldsBuilder.buildFields(instance, null);
+            Assert.fail("a duplicate @FieldOrder index must fail on call " + call);
+        } catch (IllegalStateException expected) {
+            // the duplicate index: the computation failed
+        }
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 0L,
+                "call " + call + " failed: a failed computation computes no array and must not be counted");
+    }
+
+    /**
+     * The message of the cache entry point asked for {@code String} as the parent class;
+     * fails when the call is answered instead of rejected.
+     */
+    private static String directForeignParentMessage(Class<?> instanceClass) {
+        try {
+            MemberCache.orderedFields(instanceClass, String.class);
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("java.lang.String is not an ancestor of " + instanceClass.getName()
+                + ": the cache must reject the pair before it is touched");
+    }
+
+    /**
+     * The message of the library path for a parent object outside the hierarchy of the
+     * instance; fails when the call is answered instead of rejected.
+     */
+    private static String libraryForeignParentMessage(Object instance) {
+        try {
+            FieldsBuilder.buildFields(instance, "not a parent");
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("a parent object outside the instance hierarchy must be rejected");
     }
 
     private static void assertNoCounters() {
@@ -434,5 +613,67 @@ public class MemberCacheCountersTest {
         @FieldOrder(index = 1)
         int CONSTANT = 1;
         int HELPER = 2;
+    }
+
+    /**
+     * A three-level chain whose pairs with the whole hierarchy belong to
+     * {@link #testSuperclassEntryIsReusedNotRecomputed} and whose pairs with a parent class
+     * of its own belong to
+     * {@link #testConcurrentRequestsWithDifferentParentsComputeEachClassPairOnce}: no pair
+     * is requested by both tests, so the numbers of either hold in any order.
+     */
+    public static class ChainGrandparent {
+        @FieldOrder(index = 3)
+        private int a;
+    }
+
+    public static class ChainParent extends ChainGrandparent {
+        @FieldOrder(index = 1)
+        private int b;
+    }
+
+    public static class ChainChild extends ChainParent {
+        @FieldOrder(index = 2)
+        private int c;
+    }
+
+    /** A second three-level structure, loaded by every third thread of the second concurrency test. */
+    public static class LoadedGrandparent {
+        @FieldOrder(index = 3)
+        private int a;
+
+        public int getA() {
+            return a;
+        }
+
+        public void setA(int a) {
+            this.a = a;
+        }
+    }
+
+    public static class LoadedParent extends LoadedGrandparent {
+        @FieldOrder(index = 1)
+        private int b;
+
+        public int getB() {
+            return b;
+        }
+
+        public void setB(int b) {
+            this.b = b;
+        }
+    }
+
+    public static class LoadedChild extends LoadedParent implements Hierarchy {
+        @FieldOrder(index = 2)
+        private int c;
+
+        public int getC() {
+            return c;
+        }
+
+        public void setC(int c) {
+            this.c = c;
+        }
     }
 }
