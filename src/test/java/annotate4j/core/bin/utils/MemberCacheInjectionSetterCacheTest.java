@@ -419,8 +419,12 @@ public class MemberCacheInjectionSetterCacheTest {
      * rounds, are made before the race: of the library's work nothing but the two keys
      * of a round are cold when the threads meet. The race stays probabilistic all the
      * same — whether two threads really meet inside the computation of a key is up to
-     * the scheduler of the machine; SpotBugs ({@code AT_SEQUENCE_OF_CALLS}) is the
-     * deterministic guard. The exact numbers hold in every case for the cache as it is.
+     * the scheduler of the machine. SpotBugs ({@code AT_SEQUENCE_OF_CALLS}) rejects one
+     * shape of a "read — compute — put" sequence for certain — a {@code get} or a
+     * {@code containsKey} of the map followed by a {@code put} —, but not every shape:
+     * a {@code get} followed by {@code putIfAbsent} passes it, and that one only this
+     * race can catch, probabilistically; the counter of the requests does not help
+     * there either. The exact numbers hold in every case for the cache as it is.
      */
     @Test
     public void testConcurrentInjectionsResolveEachKeyOnce() throws Exception {

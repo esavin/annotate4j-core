@@ -13,14 +13,16 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Tests for the setter/annotation caches of GenericLoader (issue 08).
+ * Tests for the setter cache behind GenericLoader (issue 08).
  *
- * The caches are keyed only by {@link java.lang.reflect.Field}, but the cached setter was
- * resolved against the runtime class of a specific instance. With sibling subclasses that
- * each declare their own setter for a field inherited from a common parent, the second load
- * must resolve the second subclass's own setter; a cache shared across loader instances
- * reuses the first subclass's setter, which is not invocable on the second subclass at all
- * (java.lang.IllegalArgumentException: object is not an instance of declaring class).
+ * The cache is {@code MemberCache.setter(Class, Field)}: one map per runtime class,
+ * keyed by the {@link java.lang.reflect.Field}, shared by every loader instance and
+ * every load for the life of the class. With sibling subclasses that each declare
+ * their own setter for a field inherited from a common parent, each sibling must get
+ * its own setter; a cache keyed by the {@code Field} alone would reuse the first
+ * subclass's setter for the second, which is not invocable on the second subclass at
+ * all (java.lang.IllegalArgumentException: object is not an instance of declaring
+ * class).
  *
  * Note: a plain "override the parent's setter" scenario cannot demonstrate the defect,
  * because Method.invoke dispatches virtually to the runtime override anyway; the failure
@@ -50,13 +52,14 @@ public class LoaderCacheCrossContaminationTest {
     }
 
     /**
-     * Issue 11: the setter cache is shared by every clone of one load tree (super.clone()
-     * keeps the map reference), but the setter is resolved against the runtime class of the
-     * instance being read. When one root structure contains nested fields of two sibling
-     * subclasses that both inherit the same field from a common parent, the loader of the
-     * second sibling must not receive the setter cached for the first one: that Method is
-     * not invocable on the second sibling's instance at all (a raw
-     * {@code IllegalArgumentException} escapes load() on the unfixed code).
+     * Issue 11: the setter is resolved against the runtime class of the instance being
+     * read, and that class is part of the key of the cache — which every clone of one
+     * load tree shares with every other load, {@code MemberCache.setter(Class, Field)}.
+     * When one root structure contains nested fields of two sibling subclasses that both
+     * inherit the same field from a common parent, the loader of the second sibling must
+     * not receive the setter cached for the first one: that Method is not invocable on
+     * the second sibling's instance at all (a raw {@code IllegalArgumentException}
+     * escapes load() on the unfixed code).
      */
     @Test
     public void testSiblingNestedStructuresInOneLoadTreeUseTheirOwnSetters() throws Exception {
@@ -79,9 +82,9 @@ public class LoaderCacheCrossContaminationTest {
     }
 
     /**
-     * Issue 11 for the string-read path: readString() has its own cache lookup, so the
-     * sibling contamination must be checked for a String field inherited from a common
-     * parent as well.
+     * Issue 11 for the string-read path: readString() asks the cache again for the setter
+     * of the field — through GenericLoader.setterOf —, so a String field inherited from a
+     * common parent must resolve each sibling's own setter as well.
      */
     @Test
     public void testSiblingNestedStringStructuresInOneLoadTreeUseTheirOwnSetters() throws Exception {
@@ -104,9 +107,10 @@ public class LoaderCacheCrossContaminationTest {
     }
 
     /**
-     * Issue 11, cache-hit path: repeated nested structures of the SAME type inside one load
-     * tree must keep sharing the cached setter — the fix must not disable the cache, only
-     * stop handing one sibling's setter to another.
+     * Issue 11, cache-hit path: repeated nested structures of the SAME type — in one load
+     * tree or in a later load — share one (runtime class, field) pair of the cache and
+     * must keep sharing its cached setter: the runtime class being part of the key gives
+     * every class its own setter and still computes each pair only once.
      */
     @Test
     public void testRepeatedNestedStructuresOfSameTypeAreBothPopulated() throws Exception {
@@ -206,7 +210,8 @@ public class LoaderCacheCrossContaminationTest {
 
     /**
      * A root structure holding one nested field of each sibling subclass: reading it in one
-     * load exercises the shared setter cache of the whole clone tree (issue 11).
+     * load asks the cache — shared by the whole clone tree and by every other load — for
+     * the setter of one and the same field on two runtime classes (issue 11).
      */
     public static class RootWithSiblings {
         @FieldOrder(index = 1)
@@ -233,7 +238,8 @@ public class LoaderCacheCrossContaminationTest {
 
     /**
      * A root structure holding two nested fields of the SAME sibling subclass: the second
-     * read must reuse the setter cached by the first (issue 11, cache-hit path).
+     * read asks the cache for the same (runtime class, field) pair and reuses the setter
+     * cached by the first (issue 11, cache-hit path).
      */
     public static class RootWithSameTypeTwice {
         @FieldOrder(index = 1)
@@ -298,8 +304,8 @@ public class LoaderCacheCrossContaminationTest {
     }
 
     /**
-     * String-field counterpart of {@link RootWithSiblings}: readString() has its own
-     * setter-cache lookup (issue 11).
+     * String-field counterpart of {@link RootWithSiblings}: readString() asks the cache for
+     * the setter of the field as well, through GenericLoader.setterOf (issue 11).
      */
     public static class RootWithStringSiblings {
         @FieldOrder(index = 1)

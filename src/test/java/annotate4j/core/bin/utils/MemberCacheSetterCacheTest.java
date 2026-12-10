@@ -491,9 +491,14 @@ public class MemberCacheSetterCacheTest {
      * computation of a pair is up to the scheduler of the machine — a thread that is
      * not running when its round is released arrives too late —, so a "read — compute
      * — put" sequence instead of {@code computeIfAbsent} fails here with a high
-     * probability and never with certainty. SpotBugs ({@code AT_SEQUENCE_OF_CALLS}) is
-     * the deterministic guard. The exact number holds in every case for the cache as it
-     * is: a pair is computed once whatever the threads do.
+     * probability and never with certainty. SpotBugs ({@code AT_SEQUENCE_OF_CALLS})
+     * rejects one shape of such a sequence for certain — a {@code get} or a
+     * {@code containsKey} of the map followed by a {@code put} —, but not every shape:
+     * a {@code get} followed by {@code putIfAbsent} passes it, and that one only this
+     * race can catch, probabilistically. The counter of the requests does not help
+     * there either: a pair that two threads compute at once is still asked for once
+     * per read. The exact number holds in every case for the cache as it is: a pair is
+     * computed once whatever the threads do.
      */
     @Test
     public void testConcurrentLoadsComputeEachSetterOnce() throws Exception {
