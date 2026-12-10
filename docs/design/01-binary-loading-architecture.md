@@ -221,6 +221,11 @@ declare its fields. Three rules of the cache keep that true:
   loader creates, and once per load tree for every other field; now `readField`,
   `readString`, `readClassInstance(Field)`, `readArray`, `readMap` and the field copy of
   `CastHelperImpl.cast` only resolve through the cache, and the invocation stays in them.
+  It has to: the access check of `Method.invoke` is made against the caller, so a public
+  setter declared by a package-private class of the package of the loader is invocable
+  from `GenericLoader` and `InputStreamLoader` and is not from `MemberCache` —
+  `src/test/java/annotate4j/core/bin/loader/PackagePrivateSetterLoadTest.java` loads such
+  a structure through every read that invokes a setter.
   The `Method` a lookup returns is shared by every caller of the cache, so a caller must
   not modify it — no `setAccessible`, no other change of its state.
   Storage: a `ClassValue<ConcurrentHashMap<Field, Optional<Method>>>` — one map per runtime
