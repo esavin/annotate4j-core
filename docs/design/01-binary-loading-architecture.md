@@ -128,33 +128,44 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
 ```
 - **Storage.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per instance
   class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
-  as its class and dies with it. Nothing younger is pinned when the class whose map holds an
-  entry extends or implements the parent class that keys it (`Object` included): the parent
-  class is then defined by the classloader of that class or by an ancestor of it. Every
-  parent class `FieldsBuilder.buildFields` passes meets this condition. The parent check
-  (below) keeps foreign classes out: a parent class that is no ancestor at all is rejected
-  before the cache is touched, and the walk stops below `Object`, which declares no field,
-  so no entry keyed by another class lands in the map of `Object`. Without the check, an
-  entry keyed by a foreign class in the map of a class that never dies (`Object` at the top
-  of the walk, or a primitive asked for itself) would pin that class and its class loader
-  forever. One case is left to direct callers of `MemberCache.orderedFields`: a parent
-  class outside the superclass chain gets entries in the maps of all classes of the chain,
-  and a class of the chain that does not implement that interface keeps the interface —
-  and, when it is younger, its class loader — alive as long as it lives.
-- **One entry per pair, computed once when the computation succeeds.** An entry is created only
-  by `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
+  as its class and dies with it, and no call of `MemberCache.orderedFields` pins a class or
+  its class loader: an entry lives in the map of a class and refers only to classes that the
+  class itself extends or implements (`Object` included) — its key and the classes that
+  declare its fields. Three rules of the cache keep that true:
+  1. **The parent class is checked at the two public entry points before anything is
+     touched.** A class that is no ancestor at all is rejected with the exception
+     `buildFields` has always thrown; no map, no entry and no computation exist for it.
+     Kept as a key by a class that never dies (`Object`, or a primitive), such a foreign
+     class would keep its class loader alive forever.
+  2. **The walk up the hierarchy ends at `Object`.** `Object` never dies and extends or
+     implements nothing but itself, so nothing but `Object` itself is ever brought to it —
+     an entry keyed by any other class would live there for the life of the JVM. `Object`
+     declares no field, so ending the walk there costs nothing.
+  3. **An entry is stored only in the map of a class that extends or implements the parent
+     class that keys it.** `Object` always qualifies as a key, it is immortal. Such a class
+     sees the parent class through its own class loader or an ancestor of it, so the key
+     never belongs to a younger class loader. Without the rule an interface asked as the
+     parent class would be kept alive — with its class loader, when younger — by every
+     class of the chain above the one that implements it.
+- **One entry per pair, computed once when the computation succeeds.** Every pair the check
+  lets through gets an entry, in the map of the asked class. An entry is created only by
+  `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
   threads that meet the same pair at the same time get one computation, and each of them its
   own copy of the array. A pair whose computation fails stores nothing and is computed again
   on every call ("Failures are not cached" below).
 - **Superclass levels come from their own entries.** The entry of a class takes the ordered
-  fields of its superclasses from the entry of the superclass for the same parent class —
+  fields of a superclass from the entry of that superclass for the same parent class —
   `entry(superClass, parentClass)`, a private method of `MemberCache` that holds
   `computeIfAbsent` and the copy, without the check of the parent class — instead of walking
-  them again. The walk ends at the parent class and at `Object`. Every class has a map of its
-  own and a class hierarchy has no cycles, so the computation never re-enters the map it is
-  running in (`computeIfAbsent` would reject that with "Recursive update"). The union is
-  examined with the inherited fields first and the declared fields of the class after them, so
-  the duplicate-index message is the same as without the cache.
+  the class again. That holds wherever the superclass extends or implements the parent class
+  (rule 3 of "Storage"): a superclass above the one that implements an interface asked as the
+  parent class gets no entry — its part of the chain is computed for the entry of the class
+  below, inside that computation, touching no map. The walk ends at the parent class and at
+  `Object`. Every class has a map of its own and a class hierarchy has no cycles, so the
+  computation never re-enters the map it is running in (`computeIfAbsent` would reject that
+  with "Recursive update"). The union is examined with the inherited fields first and the
+  declared fields of the class after them, so the duplicate-index message is the same as
+  without the cache.
 - **No exceptions on the hot path.** A field without `@FieldOrder` is a plain result of
   `Field.getAnnotation`, not a thrown and caught pair of exceptions.
 - **The caller may modify the returned array.** Every call returns a fresh copy of the cached
@@ -180,7 +191,8 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
   `declaredFieldsExamined` and `unorderedFieldsExamined` (reset by `resetCounters()`) are read
   by the tests and the audit of the plan; nothing in the library resets them. `fieldsComputed`
   counts the computations that stored an entry — so also the distinct class pairs the cache
-  holds; a computation that throws is not counted.
+  holds; a computation that throws is not counted, nor is the part of a chain that gets no
+  entry.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -650,11 +662,13 @@ defaults.
   loaded by another classloader, pinned every loaded class and its classloader forever, and
   threw a bare `NullPointerException` when the parent object was not an ancestor of the
   instance class. The cache is keyed by the `Class` objects themselves and an entry dies together
-  with its class. The parent check runs once, at each public entry point — `buildFields` and
-  `MemberCache.orderedFields` — before anything is touched, and the walk up the hierarchy
-  does not repeat it: no entry keyed by a foreign class can land in the cache, and the walk
-  stops below `Object`, so a legal parent class outside the superclass chain never puts an
-  entry into the map of a class that never dies. An
+  with its class. No call pins a class or its classloader: the parent check runs once, at
+  each public entry point — `buildFields` and `MemberCache.orderedFields` — before anything
+  is touched, and the walk up the hierarchy does not repeat it, so no entry keyed by a
+  foreign class can land in the cache; the walk stops below `Object`; and an entry is stored
+  only in a class that extends or implements the parent class, so a legal parent class
+  outside the superclass chain never puts an entry into the map of a class that does not
+  implement it — not even into the map of a class that never dies. An
   entry is created only by `computeIfAbsent`, so a pair is computed once, however many
   threads meet it, when its computation succeeds; every call returns a fresh copy of the
   cached array; and a failed computation (a duplicate `@FieldOrder` index) records no entry

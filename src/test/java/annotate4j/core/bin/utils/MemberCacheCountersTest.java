@@ -341,11 +341,11 @@ public class MemberCacheCountersTest {
      * The parent class must be {@code Object} or an ancestor of the instance class. The
      * public entry point of the cache rejects any other parent before the cache is touched,
      * with the same {@code IllegalArgumentException} as {@code FieldsBuilder.buildFields}
-     * for a parent object outside the hierarchy. The precondition keeps the promise of the
-     * class comment of {@link MemberCache}: without it the walk never meets its boundary and
-     * stores an entry keyed by the foreign class in the map of a class that never dies —
-     * {@code Object} at the top of the walk, or the primitive asked for itself — and so
-     * keeps the foreign class and its class loader alive forever.
+     * for a parent object outside the hierarchy. This is the first rule of the class
+     * comment of {@link MemberCache}: a foreign class is no legal parent, and nothing of
+     * it is kept — no map, no entry, no computation. Stored as the key of an entry, it
+     * would be kept alive as long as the class of the map lives: forever, in the map of
+     * a class that never dies ({@code Object}, or a primitive).
      */
     @Test
     public void testParentClassThatIsNotAnAncestorIsRejectedBeforeTheCache() {
