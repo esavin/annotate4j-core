@@ -28,9 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * Counters of the field setter cache (loader performance plan, task B.1): the setter of a
  * field is resolved by reflection once per (runtime class, field) pair, and every further
  * read of the field — the next value in the same load tree, a later load, another thread —
- * reuses it. Without the cache the setter of an array field and of a nested structure
- * field was looked up on every read, and the setter of every other field once per load
- * tree.
+ * reuses it. Without the cache the setter of an array field, of a nested structure field
+ * and of a container the loader creates was looked up on every read, and the setter of
+ * every other field once per load tree.
  *
  * <p>Performance is checked by counters, never by time. The counters are the package-private
  * fields of {@link MemberCache} and are reset before every test. A test that expects exact

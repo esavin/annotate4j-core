@@ -174,7 +174,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * not do without one: the value of a {@code String} field, of an array field, of a
      * nested structure field, and the container the loader creates. The setter comes from
      * the cache of {@link MemberCache#setter(Class, Field)}, resolved once per (runtime
-     * class, field) pair, where before every single read looked it up.
+     * class, field) pair; before the cache every single one of these reads looked it up
+     * again.
      *
      * <p>A missing setter must fail the read exactly as the lookup of every single read did
      * before the cache: the {@code FieldReadException} of the read gets the genuine

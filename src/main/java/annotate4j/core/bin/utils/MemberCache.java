@@ -39,9 +39,10 @@ import java.util.concurrent.atomic.LongAdder;
  * of the field, resolved against the runtime class of the instance. It is looked up once
  * per (runtime class, field) pair and reused by every further read — the next value in
  * the same load tree, a later load, another thread. Without the cache the lookup ran on
- * every read of an array field and of a nested structure field and once per load tree
- * for every other field. The runtime class is part of the key (issue 11): sibling
- * subclasses may declare their own setter for a field inherited from a common parent.
+ * every read of an array field, of a nested structure field and of a container the loader
+ * creates, and once per load tree for every other field. The runtime class is part of the
+ * key (issue 11): sibling subclasses may declare their own setter for a field inherited
+ * from a common parent.
  * The cache returns the {@link Method}; it never invokes it — the access check of
  * {@code Method.invoke} is made against the caller, so the invocation stays in the class
  * that makes it today.
@@ -280,7 +281,7 @@ public final class MemberCache {
 
     /**
      * Computes the entry of one (runtime class, field) pair — the lookup the loader ran
-     * on every read before the cache, unchanged — and counts it: one increment of
+     * before the cache, unchanged — and counts it: one increment of
      * {@link #settersComputed}, for a setter and for a missing setter alike. Runs at most
      * once per pair.
      */
