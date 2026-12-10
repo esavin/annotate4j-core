@@ -195,7 +195,8 @@ declare its fields. Three rules of the cache keep that true:
   is an ancestor without being on the superclass chain passes it and gets the whole chain,
   exactly as before the cache; a parent that fails it touches nothing.
 - **Counters.** The package-private static counters `fieldsComputed`,
-  `declaredFieldsExamined`, `unorderedFieldsExamined` and `settersComputed` (reset by
+  `declaredFieldsExamined`, `unorderedFieldsExamined`, `settersComputed`,
+  `injectionSettersComputed`, `setterRequests` and `injectionSetterRequests` (reset by
   `resetCounters()`) are read by the tests and the audit of the plan; nothing in the library
   resets them. `fieldsComputed` counts the computations that stored an entry — so also the
   distinct class pairs the cache holds; a computation that throws is not counted, nor is the
@@ -203,6 +204,15 @@ declare its fields. Three rules of the cache keep that true:
   setter cache, for a setter and for a missing setter alike. `injectionSettersComputed`
   counts the resolved keys of the injection setter cache — an answer that becomes an entry
   and one answered without an entry alike; an ambiguous injection is not counted.
+  `setterRequests` and `injectionSetterRequests` count the calls of the two lookups: one
+  increment per call that passes its argument checks, whatever the answer — computed,
+  returned from the cache or answered without an entry. The two kinds of counters exist
+  because the counters of the computations can not see a caller that resolves a setter by
+  itself and never asks the cache — the pair is still computed once, by whoever asks for it
+  first —, while the counters of the requests can: every site of the loader asks the cache
+  for every value, so a warm load computes nothing and asks all the same, and the tests pin
+  that by lower bounds on the request counters. A call rejected before the cache (`null`
+  arguments, a field that does not belong to the target class) moves no counter.
 - **The setter of a field.** `setter(target, field)` returns the public method named after
   the field (`setX`, built by `ReflectionHelper.getSetterName`) with one parameter of the
   type of the field, resolved against `target` — the runtime class of the instance, not the
@@ -211,6 +221,8 @@ declare its fields. Three rules of the cache keep that true:
   loader creates, and once per load tree for every other field; now `readField`,
   `readString`, `readClassInstance(Field)`, `readArray`, `readMap` and the field copy of
   `CastHelperImpl.cast` only resolve through the cache, and the invocation stays in them.
+  The `Method` a lookup returns is shared by every caller of the cache, so a caller must
+  not modify it — no `setAccessible`, no other change of its state.
   Storage: a `ClassValue<ConcurrentHashMap<Field, Optional<Method>>>` — one map per runtime
   class, one entry per `Field`, created only by `computeIfAbsent`.
   - *The runtime class is part of the key* (issue 11): sibling subclasses may each declare

@@ -45,7 +45,8 @@ import java.util.concurrent.atomic.LongAdder;
  * from a common parent.
  * The cache returns the {@link Method}; it never invokes it — the access check of
  * {@code Method.invoke} is made against the caller, so the invocation stays in the class
- * that makes it today.
+ * that makes it today. The {@link Method} is shared by every caller of the cache:
+ * nobody modifies it — no {@code setAccessible}, no other change of its state.
  *
  * <p><b>The setter of an injected value.</b> The public method
  * {@code InputStreamLoader.injectVariable} invokes to hand an injected value to an
@@ -240,14 +241,35 @@ public final class MemberCache {
     static final LongAdder injectionSettersComputed = new LongAdder();
     /**
      * Requests for the setter of a field: one increment per call of {@link #setter}
-     * that passes its argument checks. A seam for the tests of this round: nothing
-     * increments it yet.
+     * that passes its argument checks, whatever the answer is — a call that computes
+     * the setter, one that returns it from the cache and one that answers
+     * {@code null} for a missing setter count alike. A call rejected before the cache
+     * — a {@code null} argument, a field that does not belong to the target class —
+     * does not.
+     *
+     * <p>Why a second counter beside {@link #settersComputed}: that one counts the
+     * computations, and a pair is computed once, by whoever asks for it first — so it
+     * can not tell a caller that asks the cache for every value from one that resolves
+     * the setter by itself and never asks; both leave the same number behind. This
+     * counter counts the asks: every site of the loader asks the cache for every
+     * value, so a warm load computes nothing and asks all the same, and the tests pin
+     * that with lower bounds on this counter. The increment is one uncontended
+     * {@link LongAdder} on the hot path: nothing is synchronized, nothing is allocated.
      */
     static final LongAdder setterRequests = new LongAdder();
     /**
      * Requests for the setter of an injected value: one increment per call of
-     * {@link #injectionSetter} that passes its argument checks. A seam for the tests of
-     * this round: nothing increments it yet.
+     * {@link #injectionSetter} that passes its argument checks, whatever the answer
+     * is — a call that resolves the key, one that returns the setter from the cache
+     * and one that answers without an entry, for a value class that may outlive the
+     * receiver, count alike, and so does one that throws the {@link ResolveException}
+     * of an ambiguous injection. A call rejected before the cache — a {@code null}
+     * receiver, a {@code null} value class — does not.
+     *
+     * <p>It exists for the same reason as {@link #setterRequests}, beside
+     * {@link #injectionSettersComputed}: the counter of the resolutions can not tell
+     * an injection that asks the cache for every key from one that resolves the setter
+     * by itself, and the counter of the requests can.
      */
     static final LongAdder injectionSetterRequests = new LongAdder();
 
@@ -267,7 +289,14 @@ public final class MemberCache {
      * {@link Class#getMethod} once per (target class, field) pair —
      * {@code FieldsBuilder.buildFields(Object, Object)} answers the same {@code Field}
      * objects for the same class pair — and every further call for the pair returns the
-     * same {@link Method}. The cache returns the method, it does not invoke it.
+     * same {@link Method}. The cache returns the method, it does not invoke it. Every
+     * call counts in {@link #setterRequests}, the calls that compute and the calls that
+     * reuse alike.
+     *
+     * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets
+     * the same object for a pair, so a caller must not modify it: no
+     * {@code setAccessible}, no other change of its state — a change would reach every
+     * other caller of the cache.
      *
      * <p>A missing setter is a cached answer: {@code null} is returned from the second
      * call on without a lookup. A caller for which the missing setter is a failure and
@@ -299,6 +328,8 @@ public final class MemberCache {
             throw new IllegalArgumentException("declaring class " + declaringClass.getName()
                     + " of field '" + field.getName() + "' is not an ancestor of " + target.getName());
         }
+        // the call reached the cache: from here on it is a request, whatever its answer
+        setterRequests.increment();
         return SETTERS.get(target)
                 .computeIfAbsent(field, key -> computeSetter(target, key))
                 .orElse(null);
@@ -337,7 +368,12 @@ public final class MemberCache {
      * and reused by every further call, and "there is no suitable setter" is a cached
      * answer like any other — unless the class of the value may die before the receiver
      * (see below): such a key is resolved on every call. The cache returns the method,
-     * it does not invoke it.
+     * it does not invoke it. Every call counts in
+     * {@link #injectionSetterRequests}, whatever it answers.
+     *
+     * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets
+     * the same object for a key, so a caller must not modify it: no
+     * {@code setAccessible}, no other change of its state.
      *
      * <p><b>An ambiguity is not cached.</b> When several assignable candidates remain and
      * none of them is the most specific — their parameter types are incomparable, e.g.
@@ -382,6 +418,8 @@ public final class MemberCache {
             throws ResolveException {
         Objects.requireNonNull(receiver, "receiver must not be null");
         Objects.requireNonNull(valueClass, "valueClass must not be null");
+        // the call reached the cache: from here on it is a request, whatever its answer
+        injectionSetterRequests.increment();
         InjectionKey key = new InjectionKey(fieldName, valueClass);
         if (!valueClassIsStorable(receiver, valueClass)) {
             // the rule of lifetime: answered by a lookup, without an entry
