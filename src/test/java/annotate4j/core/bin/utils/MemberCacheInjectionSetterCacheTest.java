@@ -16,6 +16,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -43,7 +44,10 @@ import java.util.logging.Logger;
  *
  * <p>{@link MemberCache#injectionSetter} is also called directly, for what the loader of a
  * format meets rarely: a value class that may outlive the receiver — a class of a class
- * loader of its own against a JDK receiver — and {@code null} arguments.
+ * loader of its own against a JDK receiver, or a weak hidden class (JEP 371) of the very
+ * loader of the receiver — and {@code null} arguments. A hidden value class is checked by
+ * its counter, never by garbage collection: a test of this suite can not rely on a
+ * collection happening at a certain moment.
  *
  * @author Eugene Savin
  */
@@ -56,6 +60,12 @@ public class MemberCacheInjectionSetterCacheTest {
      * accept: (Node, "tag", String) and (Leaf, "tag", String).
      */
     private static final long TREE_KEYS = 2L;
+    /**
+     * The loads of {@link #testAHiddenValueClassIsResolvedOnEveryLoad}: each one resolves
+     * the two keys of its tree, the instance that accepts the value and the one without
+     * the setter.
+     */
+    private static final int HIDDEN_LOADS = 3;
 
     @BeforeMethod
     public void resetCounters() {
@@ -238,6 +248,112 @@ public class MemberCacheInjectionSetterCacheTest {
                 "a value class of an ancestor loader never dies before the receiver: one lookup in total");
     }
 
+    /**
+     * A weak hidden class (JEP 371) reports the loader of the class that defined it, but
+     * that loader does not keep it alive: it is collected as soon as nothing else refers
+     * to it. The rule of the loader test above would store an entry for it — the receiver
+     * is of the same loader — and the entry in the map of the receiver class would keep
+     * the hidden class alive for as long as the receiver class lives. So a hidden class
+     * as the value class is never stored: every call resolves it and gets the same
+     * answer. The hidden class is defined from the class file of a nested class of this
+     * test, weak, by {@code MethodHandles.lookup().defineHiddenClass}; the test pins
+     * the counter, not the collection of the class.
+     */
+    @Test
+    public void testAHiddenValueClassIsAnsweredWithoutAnEntry() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(ExceptionHandler.class);
+        Assert.assertTrue(hidden.isHidden(), "precondition: the class must be hidden");
+        Assert.assertSame(hidden.getClassLoader(), getClass().getClassLoader(),
+                "precondition: a hidden class reports the loader of the class that defines it,"
+                        + " so the rule of the loader alone would store an entry for it");
+
+        long before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(Receiver.class, "handler", hidden),
+                    "setHandler", Receiver.class);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 3L,
+                "a hidden value class dies before the receiver: every call is answered by a lookup,"
+                        + " nothing is stored");
+    }
+
+    /**
+     * An array of a hidden class as the value class. The array class is not hidden
+     * itself and reports the loader of its element class, so a check for a hidden value
+     * class alone would store it — and keep the element class alive with it.
+     */
+    @Test
+    public void testAnArrayOfAHiddenClassIsAnsweredWithoutAnEntry() throws Exception {
+        Class<?> hiddenArray = defineWeakHiddenClass(ExceptionHandler.class).arrayType();
+        Assert.assertFalse(hiddenArray.isHidden(),
+                "precondition: an array of a hidden class is not hidden itself");
+        Assert.assertSame(hiddenArray.getClassLoader(), getClass().getClassLoader(),
+                "precondition: an array of a hidden class reports the loader of its element class");
+
+        long before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(Receiver.class, "handlers", hiddenArray),
+                    "setHandlers", Receiver.class);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 3L,
+                "an array of a hidden class keeps the hidden class alive: answered by a lookup on"
+                        + " every call, nothing is stored");
+    }
+
+    /**
+     * The same through the public {@code injectVariable}, with both answers a receiver
+     * can give: a target that accepts the value invokes its setter on every call, a
+     * target without a suitable setter logs the WARNING on every call — and neither
+     * stores anything for the hidden value class.
+     */
+    @Test
+    public void testAHiddenValueClassIsResolvedOnEveryInjection() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(ExceptionHandler.class);
+        Object instance = hidden.getDeclaredConstructor().newInstance();
+        Map<String, Object> injectedVariable = new HashMap<>();
+        injectedVariable.put("handler", instance);
+
+        long before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            Receiver accepting = new Receiver();
+            InputStreamLoader.injectVariable(accepting, injectedVariable);
+            Assert.assertSame(accepting.getAccepted(), instance,
+                    "call " + call + ": the target that accepts the value must receive it");
+            InputStreamLoader.injectVariable(new Plain(), injectedVariable);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 2L * 3,
+                "every injection of a hidden value class must resolve its key, with a setter or"
+                        + " without one: nothing is stored");
+    }
+
+    /**
+     * The same on the load path: the {@code @Inject} getter of the root hands out an
+     * instance of a hidden class — a class a format generates per operation — and every
+     * load injects it into two nested instances, one that accepts it and one that has no
+     * setter for it. Both keys are resolved by every load: nothing is stored.
+     */
+    @Test
+    public void testAHiddenValueClassIsResolvedOnEveryLoad() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(ExceptionHandler.class);
+        Object instance = hidden.getDeclaredConstructor().newInstance();
+
+        long before = MemberCache.injectionSettersComputed.sum();
+        for (int load = 1; load <= HIDDEN_LOADS; load++) {
+            HiddenSource source = new HiddenSource();
+            source.setHandler(instance);
+            HiddenSource loaded = load(hiddenSource(load), source);
+            Assert.assertEquals(loaded.getNumber(), load,
+                    "load " + load + ": the field of the root must be read");
+            Assert.assertSame(loaded.getTarget().getAccepted(), instance,
+                    "load " + load + ": the nested instance that accepts the value must receive it");
+            Assert.assertNotNull(loaded.getPlain(),
+                    "load " + load + ": the nested instance without the setter must be read");
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 2L * HIDDEN_LOADS,
+                "every load must resolve the key of the instance that accepts the hidden value"
+                        + " class and the key of the instance without the setter: nothing is stored");
+    }
+
     @Test
     public void testNullArgumentsAreRejected() throws Exception {
         try {
@@ -313,6 +429,24 @@ public class MemberCacheInjectionSetterCacheTest {
         return handler;
     }
 
+    /**
+     * Defines a weak hidden class (JEP 371) from the class file of {@code template}, a
+     * nested class of this test: a class of its own that reports the loader of this test
+     * as its loader, but is kept alive by nothing but the references to it. It is
+     * defined without {@code NESTMATE} from a class file without a static initializer,
+     * which is what makes it weak: the VM may unload it as soon as nothing refers to it.
+     */
+    private static Class<?> defineWeakHiddenClass(Class<?> template) throws IllegalAccessException {
+        String resource = template.getName().replace('.', '/') + ".class";
+        byte[] bytes;
+        try (InputStream in = template.getClassLoader().getResourceAsStream(resource)) {
+            bytes = in.readAllBytes();
+        } catch (IOException e) {
+            throw new AssertionError("the class file of " + template.getName(), e);
+        }
+        return MethodHandles.lookup().defineHiddenClass(bytes, true).lookupClass();
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> T load(byte[] data, T instance) throws FieldReadException {
         return (T) new InputStreamLoader(new ByteArrayInputStream(data), instance).load();
@@ -338,6 +472,20 @@ public class MemberCacheInjectionSetterCacheTest {
         out.writeByte(0);
         out.writeInt(first);
         out.writeInt(second);
+        return buf.toByteArray();
+    }
+
+    /**
+     * The stream of a {@link HiddenSource}: the number of the root, then the field of
+     * the nested instance that accepts the value and the field of the one without the
+     * setter.
+     */
+    private static byte[] hiddenSource(int number) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(number);
+        out.writeInt(7);
+        out.writeInt(9);
         return buf.toByteArray();
     }
 
@@ -505,7 +653,10 @@ public class MemberCacheInjectionSetterCacheTest {
         }
     }
 
-    /** A receiver of the loader test: a setter for a JDK value class and one for the handler class. */
+    /**
+     * A receiver of the loader test and of the hidden class tests: a setter for a JDK
+     * value class, one for a handler class and one for an array of them.
+     */
     public static class Receiver {
         private Object accepted;
 
@@ -519,6 +670,99 @@ public class MemberCacheInjectionSetterCacheTest {
 
         public void setHandler(Thread.UncaughtExceptionHandler handler) {
             accepted = handler;
+        }
+
+        public void setHandlers(Thread.UncaughtExceptionHandler[] handlers) {
+            accepted = handlers;
+        }
+    }
+
+    /**
+     * The root of the hidden class test of the load path: its getter — the
+     * {@code @Inject} declaration names it — hands out an instance of a hidden class, and
+     * the value is injected into two nested instances. Its keys belong to
+     * {@link #testAHiddenValueClassIsResolvedOnEveryLoad} alone.
+     */
+    public static class HiddenSource {
+        @FieldOrder(index = 1)
+        private int number;
+        @FieldOrder(index = 2)
+        @Inject(fieldName = "handler")
+        private HiddenTarget target;
+        @FieldOrder(index = 3)
+        @Inject(fieldName = "handler")
+        private HiddenPlain plain;
+        /** Not an ordered field: it is only ever set by the test and handed out by the getter. */
+        private Object handler;
+
+        public int getNumber() {
+            return number;
+        }
+
+        public void setNumber(int number) {
+            this.number = number;
+        }
+
+        public HiddenTarget getTarget() {
+            return target;
+        }
+
+        public void setTarget(HiddenTarget target) {
+            this.target = target;
+        }
+
+        public HiddenPlain getPlain() {
+            return plain;
+        }
+
+        public void setPlain(HiddenPlain plain) {
+            this.plain = plain;
+        }
+
+        public Object getHandler() {
+            return handler;
+        }
+
+        public void setHandler(Object handler) {
+            this.handler = handler;
+        }
+    }
+
+    /** A nested instance of the load-path test that accepts the injected handler through the JDK interface. */
+    public static class HiddenTarget {
+        @FieldOrder(index = 1)
+        private int x;
+        /** Not an ordered field: it is only ever set by the injection. */
+        private Object accepted;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+
+        public void setHandler(Thread.UncaughtExceptionHandler handler) {
+            accepted = handler;
+        }
+
+        public Object getAccepted() {
+            return accepted;
+        }
+    }
+
+    /** A nested instance of the load-path test without a setter for the injected handler: the WARNING of issue 13 is logged for it. */
+    public static class HiddenPlain {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+
+        public void setValue(int value) {
+            this.value = value;
         }
     }
 
