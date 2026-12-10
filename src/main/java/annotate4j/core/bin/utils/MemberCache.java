@@ -1,9 +1,13 @@
 package annotate4j.core.bin.utils;
 
 import annotate4j.core.bin.annotation.FieldOrder;
+import annotate4j.core.bin.exceptions.ResolveException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -13,12 +17,13 @@ import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The reflection caches of the loader (loader performance plan): a result that depends on
- * classes alone — the ordered field array of a class pair, the setter of a field — is
- * resolved once and reused by every further call, for the life of the classes. One policy
- * serves every cache: the key is a {@link Class} object, the entries live in a
- * {@link ClassValue} and die together with the class, an entry is created only by
- * {@link ConcurrentHashMap#computeIfAbsent}, a stored value is never modified, a failure
- * records no entry — and no lookup of this class pins a class or its classloader.
+ * classes alone — the ordered field array of a class pair, the setter of a field, the
+ * setter that accepts an injected value — is resolved once and reused by every further
+ * call, for the life of the classes. One policy serves every cache: the key is a
+ * {@link Class} object, the entries live in a {@link ClassValue} and die together with
+ * the class, an entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, a
+ * stored value is never modified, a failure records no entry — and no lookup of this
+ * class pins a class or its classloader.
  *
  * <p><b>The ordered fields of a structure class.</b> The array of the {@link Field}s
  * that carry {@link FieldOrder}, ordered by index, of one instance class and its
@@ -40,6 +45,17 @@ import java.util.concurrent.atomic.LongAdder;
  * The cache returns the {@link Method}; it never invokes it — the access check of
  * {@code Method.invoke} is made against the caller, so the invocation stays in the class
  * that makes it today.
+ *
+ * <p><b>The setter of an injected value.</b> The public method
+ * {@code InputStreamLoader.injectVariable} invokes to hand an injected value to an
+ * instance: named after the injected field, with one parameter the runtime class of the
+ * value is assignable to — the exact type first, then the most specific assignable type
+ * (issue 13). It is resolved once per (receiver class, field name, value class) key.
+ * Most structure classes have no setter for a given injected value: without the cache
+ * every nested instance of every such class threw and caught a
+ * {@code NoSuchMethodException} for its first lookup. "No suitable setter" is an answer
+ * of the cache like any other; an ambiguous one — several incomparable overloads accept
+ * the value — is not (issue 27, see "Failures are not cached" below).
  *
  * <p><b>For how long, and what keeps no class alive.</b> For the life of the class. The
  * entries of the ordered fields live in a {@link ClassValue}: one map per instance
@@ -85,6 +101,16 @@ import java.util.concurrent.atomic.LongAdder;
  * the declaration itself, resolved through the classloader of the declaring class like
  * every type a class names.</li>
  * </ul>
+ * The injection setter cache keeps the same guarantee by one rule of its own:
+ * <ul>
+ * <li><b>The class of the value never outlives the receiver.</b> The entry of
+ * {@link #injectionSetter} lives in the map of the receiver class and refers to the
+ * class of the value. It is stored only when that class is loaded by the bootstrap
+ * loader, by the loader of the receiver class or by an ancestor of that loader;
+ * otherwise the lookup is answered without an entry, on every call. The class of a
+ * value from a younger or an unrelated loader, stored in the map of a receiver class
+ * that lives longer, would be kept alive — with its classloader.</li>
+ * </ul>
  *
  * <p><b>Thread safety.</b> The caches may be used from any number of threads at once. An
  * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a key that gets
@@ -102,10 +128,10 @@ import java.util.concurrent.atomic.LongAdder;
  * not block each other for good. One part of a chain gets no entries of its own: the
  * superclasses that do not implement an interface asked as the parent class (the third
  * rule of "For how long" above). They are computed inside the entry of the class below,
- * touching no map, every time that entry is computed. The compute function of the setter
- * cache asks for no field list and calls no other lookup of this class: the ordered
- * fields are entered by nested {@code computeIfAbsent} calls from a subclass to its
- * superclass, and a lookup of a subclass from inside the setter cache — while another
+ * touching no map, every time that entry is computed. The compute functions of the two
+ * setter caches ask for no field list and call no other lookup of this class: the
+ * ordered fields are entered by nested {@code computeIfAbsent} calls from a subclass to
+ * its superclass, and a lookup of a subclass from inside a setter cache — while another
  * thread holds a bin of a superclass — would lock in the reversed order.
  *
  * <p><b>Failures are not cached.</b> A computation that fails — two fields sharing a
@@ -113,11 +139,14 @@ import java.util.concurrent.atomic.LongAdder;
  * its own pair: no entry is stored when the computation throws, so every later call for
  * the pair computes again and throws a newly built exception with the same message,
  * exactly as without the cache. The entries the walk stored before it reached the failing
- * class — those of its superclasses — stay; they are valid on their own.
+ * class — those of its superclasses — stay; they are valid on their own. An ambiguous
+ * injection fails the same way: the {@link ResolveException} (issue 27) is built by the
+ * computation of its key, no entry is stored, and every call resolves the key again and
+ * throws a newly built exception with the same message.
  *
  * <p><b>The caller may modify the returned array.</b> Every call of
- * {@link #orderedFields} returns a fresh copy of the
- * cached array; the copy is the caller's own, the cached one stays untouched.
+ * {@link #orderedFields} returns a fresh copy of the cached array; the copy is the
+ * caller's own, the cached one stays untouched.
  *
  * @author Eugene Savin
  */
@@ -151,6 +180,27 @@ public final class MemberCache {
             };
 
     /**
+     * Key of the injection setter cache: the name of the injected variable and the
+     * runtime class of its value decide which setter accepts it.
+     */
+    private record InjectionKey(String fieldName, Class<?> valueClass) {
+    }
+
+    /**
+     * The injection setter of one receiver class, by (field name, value class): one map
+     * per receiver class ({@link ClassValue}), one entry per key. An entry is created
+     * only by {@code computeIfAbsent}. An {@link Optional} is the value because "this
+     * class has no suitable setter" is an answer in its own right, cached like any other.
+     */
+    private static final ClassValue<ConcurrentHashMap<InjectionKey, Optional<Method>>> INJECTION_SETTERS =
+            new ClassValue<>() {
+                @Override
+                protected ConcurrentHashMap<InjectionKey, Optional<Method>> computeValue(Class<?> receiver) {
+                    return new ConcurrentHashMap<>();
+                }
+            };
+
+    /**
      * Ordered field arrays computed and stored: one increment per computation that stores
      * an entry, so also the number of distinct class pairs the cache holds. A computation
      * that throws is not counted, nor is the part of a chain that gets no entry (the
@@ -168,26 +218,14 @@ public final class MemberCache {
      */
     static final LongAdder settersComputed = new LongAdder();
     /**
-     * Injection setters resolved by reflection (loader performance plan, task B.2). The
-     * seam of the tests of the task: while there is no cache it counts the lookups of the
-     * loader — one per completed lookup, through
-     * {@link #countInjectionSetterLookup()}; the cache of the task counts its computations
-     * instead, one per (receiver class, field name, value class) key. A lookup that throws
-     * — an ambiguous injection — is not counted either way.
+     * Injection setter keys resolved: one increment per completed resolution of
+     * {@link #injectionSetter} — a setter, a missing setter, an answer stored in the
+     * cache and one answered without an entry alike. A resolution that throws — an
+     * ambiguous injection — is not counted.
      */
     static final LongAdder injectionSettersComputed = new LongAdder();
 
     private MemberCache() {
-    }
-
-    /**
-     * Counts one completed injection setter lookup of the uncached loader: the seam of the
-     * tests of task B.2 of the loader performance plan. The counter is package-private
-     * and the lookup runs in the loader package, so this is its one way in; the cache of
-     * the task counts inside the cache and this method goes.
-     */
-    public static void countInjectionSetterLookup() {
-        injectionSettersComputed.increment();
     }
 
     /**
@@ -255,6 +293,245 @@ public final class MemberCache {
         }
         settersComputed.increment();
         return setter;
+    }
+
+    /**
+     * Returns the setter of {@code receiver} named after {@code fieldName} — {@code "set"}
+     * and the name with its first letter in upper case,
+     * {@code ReflectionHelper.getSetterName(fieldName)} — that accepts a value of
+     * {@code valueClass}: the setter with exactly that parameter type first, then the most
+     * specific one-argument setter of that name whose parameter type the value is
+     * assignable to (a primitive parameter is compared by its boxed type), so a
+     * {@code setX(List)} accepts an {@code ArrayList} or a {@code LinkedList} value;
+     * {@code null} when no setter matches. The lookup
+     * {@code InputStreamLoader.injectVariable} ran on every injected instance before the
+     * cache; it is unchanged and lives here now.
+     *
+     * <p>The result is resolved once per (receiver class, field name, value class) key
+     * and reused by every further call, and "there is no suitable setter" is a cached
+     * answer like any other. The cache returns the method, it does not invoke it.
+     *
+     * <p><b>An ambiguity is not cached.</b> When several assignable candidates remain and
+     * none of them is the most specific — their parameter types are incomparable, e.g.
+     * {@code Serializable} and {@code Comparable} both accept a {@code String} — the
+     * choice between them would depend on the {@code Class.getMethods()} order, which is
+     * not a contract: the same input could reach a different overload on another JDK.
+     * Such an ambiguity is rejected with a {@link ResolveException} naming the field and
+     * listing the candidate signatures (sorted, so the message itself is deterministic)
+     * instead of invoking an arbitrary overload (issue 27). The exception is built by the
+     * computation of the key, so nothing is stored and every call resolves the key again
+     * and throws a newly built exception with the same message.
+     *
+     * <p><b>The class of the value must not outlive the receiver.</b> The entry of a key
+     * lives in the map of the receiver class and refers to the class of the value, so it
+     * is stored only when {@code valueClass} is loaded by the bootstrap loader, by the
+     * loader of {@code receiver} or by an ancestor of that loader. Any other value class —
+     * one of a younger loader, or of an unrelated one — is answered without an entry, by
+     * a lookup on every call: stored in the map of a receiver class that outlives it,
+     * such a class would be kept alive, with its classloader. That is a rule of lifetime,
+     * not an error: the answer is the same either way.
+     *
+     * @param receiver   the class of the instance the value is injected into
+     * @param fieldName  the name of the injected variable, as {@code @Inject.fieldName}
+     *                   names it; it is used as given, a {@code null} included
+     * @param valueClass the runtime class of the value to inject
+     * @return the setter of {@code receiver} that accepts the value, or {@code null} when
+     *         there is none
+     * @throws NullPointerException if {@code receiver} or {@code valueClass} is {@code null}
+     * @throws ResolveException if several incomparable setters of {@code receiver} accept
+     *         the value; nothing is stored then
+     */
+    public static Method injectionSetter(Class<?> receiver, String fieldName, Class<?> valueClass)
+            throws ResolveException {
+        Objects.requireNonNull(receiver, "receiver must not be null");
+        Objects.requireNonNull(valueClass, "valueClass must not be null");
+        InjectionKey key = new InjectionKey(fieldName, valueClass);
+        if (!valueClassIsStorable(receiver, valueClass)) {
+            // the rule of lifetime: answered by a lookup, without an entry
+            return resolvedInjectionSetter(receiver, key).orElse(null);
+        }
+        try {
+            return INJECTION_SETTERS.get(receiver)
+                    .computeIfAbsent(key, asked -> computeInjectionSetter(receiver, asked))
+                    .orElse(null);
+        } catch (AmbiguousInjection ambiguous) {
+            // nothing was stored: the next call resolves the key again and throws anew
+            throw ambiguous.resolveException;
+        }
+    }
+
+    /**
+     * Whether an entry that refers to {@code valueClass} may live in the map of
+     * {@code receiver}: the class of the value must never die before the receiver, which
+     * holds when the bootstrap loader defined it — it never dies — or when its loader is
+     * the loader of the receiver class or an ancestor of that loader.
+     */
+    private static boolean valueClassIsStorable(Class<?> receiver, Class<?> valueClass) {
+        ClassLoader valueLoader = valueClass.getClassLoader();
+        if (valueLoader == null) {
+            return true;
+        }
+        for (ClassLoader loader = receiver.getClassLoader(); loader != null; loader = loader.getParent()) {
+            if (loader == valueLoader) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The computation of one key, run at most once per key that gets an entry. The
+     * {@link ResolveException} of an ambiguous injection is built inside this function; a
+     * mapping function of {@code computeIfAbsent} can throw no checked exception, so the
+     * function throws it in its carrier and {@link #injectionSetter} throws it to the
+     * caller — nothing is stored then, and the key is resolved again on every call.
+     */
+    private static Optional<Method> computeInjectionSetter(Class<?> receiver, InjectionKey key) {
+        try {
+            return resolvedInjectionSetter(receiver, key);
+        } catch (ResolveException e) {
+            throw new AmbiguousInjection(e);
+        }
+    }
+
+    /**
+     * Resolves one key and counts the completed resolution: one increment of
+     * {@link #injectionSettersComputed}, for a setter and for "no suitable setter" alike,
+     * whether the answer becomes an entry or not. A resolution that throws is not counted.
+     */
+    private static Optional<Method> resolvedInjectionSetter(Class<?> receiver, InjectionKey key)
+            throws ResolveException {
+        Optional<Method> setter = resolveInjectionSetter(receiver, key);
+        injectionSettersComputed.increment();
+        return setter;
+    }
+
+    /**
+     * Finds the setter of {@code receiver} named after the field of {@code key} that can
+     * accept a value of the value class of {@code key}: the exact type first, then the
+     * most specific one-argument setter whose parameter type the value is assignable to
+     * (primitive parameters are compared by their boxed types). An empty {@link Optional}
+     * when no setter matches.
+     *
+     * @throws ResolveException when several assignable candidates remain and none of them
+     *         is the most specific (issue 27); see {@link #injectionSetter}
+     */
+    private static Optional<Method> resolveInjectionSetter(Class<?> receiver, InjectionKey key)
+            throws ResolveException {
+        String fieldName = key.fieldName();
+        Class<?> valueClass = key.valueClass();
+        String setterName = ReflectionHelper.getSetterName(fieldName);
+        try {
+            return Optional.of(receiver.getMethod(setterName, valueClass));
+        } catch (NoSuchMethodException e) {
+            // no exact match: scan the setters by name below
+        }
+        List<Method> candidates = new ArrayList<>();
+        for (Method method : receiver.getMethods()) {
+            if (!method.getName().equals(setterName) || method.getParameterCount() != 1) {
+                continue;
+            }
+            if (wrap(method.getParameterTypes()[0]).isAssignableFrom(wrap(valueClass))) {
+                candidates.add(method);
+            }
+        }
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        // the most specific candidates: a candidate is dropped when another candidate's
+        // parameter type is a strict subtype of its own; candidates with equal (boxed)
+        // parameter types — e.g. a generic setter and its bridge method — count once
+        List<Method> mostSpecific = new ArrayList<>();
+        for (Method candidate : candidates) {
+            Class<?> candidateType = wrap(candidate.getParameterTypes()[0]);
+            boolean lessSpecific = false;
+            boolean duplicate = false;
+            for (Method other : candidates) {
+                if (other == candidate) {
+                    continue;
+                }
+                Class<?> otherType = wrap(other.getParameterTypes()[0]);
+                if (candidateType.isAssignableFrom(otherType)) {
+                    if (!candidateType.equals(otherType)) {
+                        lessSpecific = true;
+                        break;
+                    }
+                    // same boxed parameter type reported twice: keep the first only
+                    if (candidates.indexOf(other) < candidates.indexOf(candidate)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+            }
+            if (!lessSpecific && !duplicate) {
+                mostSpecific.add(candidate);
+            }
+        }
+        if (mostSpecific.size() == 1) {
+            return Optional.of(mostSpecific.get(0));
+        }
+        List<String> signatures = new ArrayList<>();
+        for (Method method : mostSpecific) {
+            signatures.add(method.toString());
+        }
+        Collections.sort(signatures);
+        throw new ResolveException("Ambiguous injection of field '" + fieldName + "' into class "
+                + receiver.getName() + ": value of type " + valueClass.getName() + " is assignable to "
+                + "several setters and none of them is the most specific: " + signatures);
+    }
+
+    /**
+     * The boxed type of a primitive parameter type, for the comparison with the class of
+     * a value: an injected value is always an object, so a {@code setCount(int)} setter
+     * accepts an {@code Integer} value. Every other type is returned as it is.
+     */
+    private static Class<?> wrap(Class<?> type) {
+        if (!type.isPrimitive()) {
+            return type;
+        }
+        if (type == int.class) {
+            return Integer.class;
+        }
+        if (type == long.class) {
+            return Long.class;
+        }
+        if (type == short.class) {
+            return Short.class;
+        }
+        if (type == byte.class) {
+            return Byte.class;
+        }
+        if (type == char.class) {
+            return Character.class;
+        }
+        if (type == boolean.class) {
+            return Boolean.class;
+        }
+        if (type == float.class) {
+            return Float.class;
+        }
+        if (type == double.class) {
+            return Double.class;
+        }
+        return Void.class;
+    }
+
+    /**
+     * Carries the {@link ResolveException} of an ambiguous injection out of the mapping
+     * function of {@code computeIfAbsent}, which can throw no checked exception. The
+     * exception it carries is the one built for the call; it is thrown to the caller as
+     * it is, and nothing is stored.
+     */
+    private static final class AmbiguousInjection extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        /** The exception built by the computation of the key. */
+        private final ResolveException resolveException;
+
+        AmbiguousInjection(ResolveException resolveException) {
+            // no stack trace of its own: the carried exception has the one that matters
+            super(resolveException.getMessage(), null, false, false);
+            this.resolveException = resolveException;
+        }
     }
 
     /**

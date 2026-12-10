@@ -121,11 +121,13 @@ computes the array once per (instance class, parent class) pair (next component)
 **File:** src/main/java/annotate4j/core/bin/utils/MemberCache.java
 **Purpose:** resolve by reflection once what depends on classes alone and reuse it for the
 life of the classes; the home of the reflection caches of the loader performance plan
-(stage A: the ordered field arrays; stage B: the setters of the fields).
+(stage A: the ordered field arrays; stage B: the setters of the fields and of the injected
+values).
 **API / Interface:**
 ```java
 public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass)
 public static Method setter(Class<?> target, Field field)
+public static Method injectionSetter(Class<?> receiver, String fieldName, Class<?> valueClass)
 ```
 **Ordered field arrays.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per
 instance class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
@@ -195,7 +197,9 @@ declare its fields. Three rules of the cache keep that true:
   resets them. `fieldsComputed` counts the computations that stored an entry — so also the
   distinct class pairs the cache holds; a computation that throws is not counted, nor is the
   part of a chain that gets no entry. `settersComputed` counts the computations of the
-  setter cache, for a setter and for a missing setter alike.
+  setter cache, for a setter and for a missing setter alike. `injectionSettersComputed`
+  counts the resolved keys of the injection setter cache — an answer that becomes an entry
+  and one answered without an entry alike; an ambiguous injection is not counted.
 - **The setter of a field.** `setter(target, field)` returns the public method named after
   the field (`setX`, built by `ReflectionHelper.getSetterName`) with one parameter of the
   type of the field, resolved against `target` — the runtime class of the instance, not the
@@ -226,6 +230,28 @@ declare its fields. Three rules of the cache keep that true:
   - *No nested lookup.* The compute function calls `Class.getMethod` and nothing else of
     the library: it asks for no field list, so it can not lock the bin of a subclass
     while another thread holds the bin of a superclass in the ordered-field cache.
+- **The setter of an injected value.** `injectionSetter(receiver, fieldName, valueClass)`
+  returns the setter the name of the injected variable selects on `receiver` — the one
+  with exactly the runtime class of the value as its parameter type first, then the most
+  specific one-argument setter of that name whose parameter type the value is assignable
+  to (boxed for primitives) — or `null` when there is none. It is the lookup
+  `InputStreamLoader.injectVariable` ran on every injected instance before the cache,
+  moved into `MemberCache` unchanged. Storage: a
+  `ClassValue<ConcurrentHashMap<InjectionKey, Optional<Method>>>` — one map per receiver
+  class, one entry per (field name, value class) key, created only by `computeIfAbsent`.
+  - *"No suitable setter" is cached.* Most structure classes have no setter for a given
+    injected value; without the cache every nested instance of every such class threw
+    and caught a `NoSuchMethodException`. The WARNING that names the missing setter
+    (issue 13) is still decided per load tree by `warnedInjections`, not by the cache.
+  - *An ambiguity is not cached* (issue 27): the `ResolveException` is built by the
+    computation of the key, nothing is stored, and every call resolves the key again and
+    throws a newly built exception with the same message. A mapping function of
+    `computeIfAbsent` can throw no checked exception, so the computation throws it in a
+    private carrier and the lookup throws it to the caller as it is.
+  - *The class of the value never outlives the receiver.* The entry refers to the class
+    of the value, so it is stored only when that class is loaded by the bootstrap loader,
+    by the loader of the receiver class or by an ancestor of that loader; otherwise the
+    lookup is answered without an entry, on every call — a rule of lifetime, not an error.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -579,7 +605,10 @@ being printed to stderr and silently skipped.
 the map and calls the matching setter on the target: the setter is resolved by exact value type
 first, then by scanning the one-argument setters of that name for an assignable parameter type
 (primitive parameters are compared boxed), preferring the most specific match — so a
-`setX(List)` accepts an `ArrayList` or a `LinkedList` value (issue 13).
+`setX(List)` accepts an `ArrayList` or a `LinkedList` value (issue 13). The setter, or the
+answer that there is none, is resolved by `MemberCache.injectionSetter(receiver, name,
+valueClass)` once per (receiver class, name, value class) and reused by every further
+injection of any load (the "Reflection caches" component above).
 `isNeedInjection` on `GenericLoader` makes every cloned loader re-inject the map into newly
 created nested instances, so a value read once at the top is available deep in the tree.
 `InputStreamLoader.load()` initializes the flag once per structure from the inherited context
@@ -675,7 +704,9 @@ defaults.
 - **Annotation lookups of a load tree stay in the loader instance; members are cached by
   `Class`** — `skipBytesForField` lives exactly as long as one loader (one load tree) and is
   shared by the clones of the tree. The setter lookups that lived next to it in a per-instance
-  map (issue 08) moved to `MemberCache` (loader performance plan, stage B). A static cache was
+  map (issue 08) moved to `MemberCache` (loader performance plan, stage B), and so did the
+  lookup of the setter that accepts an injected value, which no cache served at all. A static
+  cache was
   once rejected for three defects: an unsynchronised `HashMap` mutated from `load()`, every
   loaded `Field` — and through it the class and its classloader — pinned forever, and the
   cross-contamination of sibling subclasses, because the key was the `Field` while the cached
@@ -831,7 +862,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
 - src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
-- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: ordered field arrays per (instance class, parent class) pair, field setters per (runtime class, field) pair
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: ordered field arrays per (instance class, parent class) pair, field setters per (runtime class, field) pair, injection setters per (receiver class, field name, value class) key
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup

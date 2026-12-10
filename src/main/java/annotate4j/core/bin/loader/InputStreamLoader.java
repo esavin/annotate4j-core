@@ -263,7 +263,12 @@ public class InputStreamLoader extends GenericLoader {
      * parameter-type match against the runtime class of the value first, then a scan of all
      * one-argument setters with that name whose parameter type the value is assignable to
      * (boxed for primitives) — so a {@code setX(List)} accepts an {@code ArrayList} or a
-     * {@code LinkedList} value, and the most specific matching setter wins. A key with no
+     * {@code LinkedList} value, and the most specific matching setter wins. The resolution
+     * runs once per (target class, field name, value class) in
+     * {@link MemberCache#injectionSetter(Class, String, Class)} and is reused by every
+     * further injection, of this load and of every later one — the answer that there is no
+     * suitable setter included; an ambiguous one is resolved again and throws again on
+     * every call (loader performance plan, task B.2). A key with no
      * matching setter is skipped with a {@code WARNING} naming the field: a target class is
      * not required to accept every injected variable, but a typo in {@code @Inject.fieldName}
      * must not stay silent. During a load the WARNING is logged once per (field name,
@@ -282,6 +287,10 @@ public class InputStreamLoader extends GenericLoader {
      * is the warn-once state shared by every clone of one loader tree (plan task 5.2), so
      * the missing-setter WARNING of a (field name, target class) pair is logged for the
      * first instance of the class only; the {@code null}-value WARNING is not deduplicated.
+     * The setter of a key comes from the cache of
+     * {@link MemberCache#injectionSetter(Class, String, Class)}, so "no suitable setter"
+     * costs a lookup once per (target class, field name, value class) — the WARNING is
+     * still decided per load tree, here.
      */
     static void injectVariable(Object injectable, Map<String, Object> injectedVariable,
                                Set<GenericLoader.InjectionWarningKey> warnedInjections) throws ResolveException {
@@ -302,7 +311,7 @@ public class InputStreamLoader extends GenericLoader {
                         + injectable.getClass().getName() + ": the value is null");
                 continue;
             }
-            Method m = findInjectionSetter(injectable.getClass(), key, obj.getClass());
+            Method m = MemberCache.injectionSetter(injectable.getClass(), key, obj.getClass());
             if (m == null) {
                 // the target class does not contain a setter for the variable that should be
                 // injected; it is the responsibility of the target class to implement it —
@@ -324,125 +333,6 @@ public class InputStreamLoader extends GenericLoader {
                         + injectable.getClass().getName(), e);
             }
         }
-    }
-
-    /**
-     * Finds the setter of {@code clazz} named after {@code fieldName} that can accept a
-     * value of type {@code valueClass}: the exact type first, then the most specific
-     * one-argument setter whose parameter type the value is assignable to (primitive
-     * parameters are compared by their boxed types). Returns {@code null} when no setter
-     * matches.
-     *
-     * <p>When several assignable candidates remain and none of them is the most specific
-     * (their parameter types are incomparable — e.g. {@code Serializable} and
-     * {@code Comparable} both accept a {@code String}), the choice between them would
-     * depend on the {@code Class.getMethods()} order, which is not a contract: the same
-     * input could reach a different overload on another JDK. Such an ambiguity is
-     * rejected with a {@code ResolveException} naming the field and listing the
-     * candidate signatures (sorted, so the message itself is deterministic) instead of
-     * invoking an arbitrary overload (issue 27).
-     */
-    private static Method findInjectionSetter(Class<?> clazz, String fieldName, Class<?> valueClass)
-            throws ResolveException {
-        String setterName = ReflectionHelper.getSetterName(fieldName);
-        try {
-            Method exact = clazz.getMethod(setterName, valueClass);
-            // the seam of the tests of task B.2 of the loader performance plan: the
-            // uncached lookup is counted where it completes
-            MemberCache.countInjectionSetterLookup();
-            return exact;
-        } catch (NoSuchMethodException e) {
-            // no exact match: scan the setters by name below
-        }
-        List<Method> candidates = new ArrayList<>();
-        for (Method method : clazz.getMethods()) {
-            if (!method.getName().equals(setterName) || method.getParameterCount() != 1) {
-                continue;
-            }
-            if (wrap(method.getParameterTypes()[0]).isAssignableFrom(wrap(valueClass))) {
-                candidates.add(method);
-            }
-        }
-        if (candidates.isEmpty()) {
-            // the seam of the tests of task B.2 of the loader performance plan: the
-            // uncached lookup is counted where it completes
-            MemberCache.countInjectionSetterLookup();
-            return null;
-        }
-        // the most specific candidates: a candidate is dropped when another candidate's
-        // parameter type is a strict subtype of its own; candidates with equal (boxed)
-        // parameter types — e.g. a generic setter and its bridge method — count once
-        List<Method> mostSpecific = new ArrayList<>();
-        for (Method candidate : candidates) {
-            Class<?> candidateType = wrap(candidate.getParameterTypes()[0]);
-            boolean lessSpecific = false;
-            boolean duplicate = false;
-            for (Method other : candidates) {
-                if (other == candidate) {
-                    continue;
-                }
-                Class<?> otherType = wrap(other.getParameterTypes()[0]);
-                if (candidateType.isAssignableFrom(otherType)) {
-                    if (!candidateType.equals(otherType)) {
-                        lessSpecific = true;
-                        break;
-                    }
-                    // same boxed parameter type reported twice: keep the first only
-                    if (candidates.indexOf(other) < candidates.indexOf(candidate)) {
-                        duplicate = true;
-                        break;
-                    }
-                }
-            }
-            if (!lessSpecific && !duplicate) {
-                mostSpecific.add(candidate);
-            }
-        }
-        if (mostSpecific.size() == 1) {
-            // the seam of the tests of task B.2 of the loader performance plan: the
-            // uncached lookup is counted where it completes
-            MemberCache.countInjectionSetterLookup();
-            return mostSpecific.get(0);
-        }
-        List<String> signatures = new ArrayList<>();
-        for (Method method : mostSpecific) {
-            signatures.add(method.toString());
-        }
-        Collections.sort(signatures);
-        throw new ResolveException("Ambiguous injection of field '" + fieldName + "' into class "
-                + clazz.getName() + ": value of type " + valueClass.getName() + " is assignable to "
-                + "several setters and none of them is the most specific: " + signatures);
-    }
-
-    private static Class<?> wrap(Class<?> type) {
-        if (!type.isPrimitive()) {
-            return type;
-        }
-        if (type == int.class) {
-            return Integer.class;
-        }
-        if (type == long.class) {
-            return Long.class;
-        }
-        if (type == short.class) {
-            return Short.class;
-        }
-        if (type == byte.class) {
-            return Byte.class;
-        }
-        if (type == char.class) {
-            return Character.class;
-        }
-        if (type == boolean.class) {
-            return Boolean.class;
-        }
-        if (type == float.class) {
-            return Float.class;
-        }
-        if (type == double.class) {
-            return Double.class;
-        }
-        return Void.class;
     }
 
 }

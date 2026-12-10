@@ -14,7 +14,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serializable;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,6 +40,10 @@ import java.util.logging.Logger;
  * numbers relies on a cold cache for its keys: the structure classes are declared in this
  * test class and requested by no other test, and the keys of one such test are requested
  * by no other test method either, so the numbers hold in any test order.
+ *
+ * <p>{@link MemberCache#injectionSetter} is also called directly, for what the loader of a
+ * format meets rarely: a value class that may outlive the receiver — a class of a class
+ * loader of its own against a JDK receiver — and {@code null} arguments.
  *
  * @author Eugene Savin
  */
@@ -135,6 +141,7 @@ public class MemberCacheInjectionSetterCacheTest {
         injectedVariable.put("value", "a String is both Serializable and Comparable");
 
         String previousMessage = null;
+        ResolveException previous = null;
         for (int call = 1; call <= 3; call++) {
             AmbiguousTarget target = new AmbiguousTarget();
             try {
@@ -143,16 +150,117 @@ public class MemberCacheInjectionSetterCacheTest {
             } catch (ResolveException e) {
                 Assert.assertTrue(e.getMessage().startsWith("Ambiguous injection of field 'value' into class "),
                         "the message must name the injected field, got: " + e.getMessage());
-                if (previousMessage != null) {
+                if (previous != null) {
                     Assert.assertEquals(e.getMessage(), previousMessage,
                             "call " + call + " must throw the identical message");
+                    // by identity, not by message only: an exception object stored by a
+                    // mutant and rethrown would carry the same message
+                    Assert.assertNotSame(previous, e, "call " + call + " must throw a newly built exception, "
+                            + "not the exception object of an earlier call");
                 }
+                previous = e;
                 previousMessage = e.getMessage();
             }
             Assert.assertNull(target.getChosen(), "call " + call + ": no setter may be invoked");
         }
         Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L,
                 "a lookup that throws is not counted");
+    }
+
+    /**
+     * The entry of a key lives in the map of the receiver class and refers to the class of
+     * the value, so it is stored only when the value class can never die before the
+     * receiver. A class of a class loader of its own as the value class and a JDK class as
+     * the receiver — the receiver outlives the value class — is therefore answered
+     * without an entry, by a lookup on every call; the reverse, a receiver of that loader
+     * and a JDK value class, is cached; and so is a value class of the same loader or of an
+     * ancestor loader of the receiver's, while a value class of a descendant loader is not.
+     * The answer is the same in every case — the rule is one of lifetime, not an error.
+     * The classes are defined from the class files of two nested classes of this test, by
+     * small loaders of their own.
+     */
+    @Test
+    public void testAValueClassThatMayOutliveTheReceiverIsAnsweredWithoutAnEntry() throws Exception {
+        OwnLoader loader = new OwnLoader(getClass().getClassLoader());
+        Class<?> handler = loader.define(ExceptionHandler.class);
+        Class<?> receiver = loader.define(Receiver.class);
+        Assert.assertNotSame(handler, ExceptionHandler.class, "the handler must be a class of its own loader");
+        Assert.assertSame(handler.getClassLoader(), loader, "the handler must be a class of its own loader");
+        Assert.assertSame(receiver.getClassLoader(), loader, "the receiver must be a class of its own loader");
+
+        // a JDK class as the receiver and a class of the loader as the value class
+        long before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(Thread.class, "uncaughtExceptionHandler", handler),
+                    "setUncaughtExceptionHandler", Thread.class);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 3L,
+                "a JDK receiver outlives the value class: every call is answered by a lookup, nothing is stored");
+
+        // the reverse: a class of the loader as the receiver and a JDK class as the value class
+        before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(receiver, "value", String.class), "setValue", receiver);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 1L,
+                "the JDK value class never dies before the receiver: one lookup in total");
+
+        // both of the same loader
+        before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(receiver, "handler", handler), "setHandler", receiver);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 1L,
+                "a value class of the loader of the receiver dies with it: one lookup in total");
+
+        // a value class of a descendant loader of the loader of the receiver
+        OwnLoader parentLoader = new OwnLoader(getClass().getClassLoader());
+        OwnLoader childLoader = new OwnLoader(parentLoader);
+        Class<?> receiverOfTheParent = parentLoader.define(Receiver.class);
+        Class<?> handlerOfTheChild = childLoader.define(ExceptionHandler.class);
+        before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(receiverOfTheParent, "handler", handlerOfTheChild),
+                    "setHandler", receiverOfTheParent);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 3L,
+                "a value class of a descendant loader may die before the receiver: answered by a lookup on every call");
+
+        // a value class of an ancestor loader of the loader of the receiver
+        Class<?> receiverOfTheChild = childLoader.define(Receiver.class);
+        Class<?> handlerOfTheParent = parentLoader.define(ExceptionHandler.class);
+        before = MemberCache.injectionSettersComputed.sum();
+        for (int call = 1; call <= 3; call++) {
+            assertSetter(MemberCache.injectionSetter(receiverOfTheChild, "handler", handlerOfTheParent),
+                    "setHandler", receiverOfTheChild);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum() - before, 1L,
+                "a value class of an ancestor loader never dies before the receiver: one lookup in total");
+    }
+
+    @Test
+    public void testNullArgumentsAreRejected() throws Exception {
+        try {
+            MemberCache.injectionSetter(null, "value", String.class);
+            Assert.fail("a null receiver must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("receiver"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        try {
+            MemberCache.injectionSetter(Plain.class, "value", null);
+            Assert.fail("a null value class must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("valueClass"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no key may be resolved");
+    }
+
+    private static void assertSetter(Method setter, String name, Class<?> declaringClass) {
+        Assert.assertNotNull(setter, "the setter must be found");
+        Assert.assertEquals(setter.getName(), name, "the name of the setter");
+        Assert.assertEquals(setter.getDeclaringClass(), declaringClass, "the class that declares the setter");
     }
 
     private static void assertChildren(ListRoot root, int childCount) {
@@ -387,6 +495,51 @@ public class MemberCacheInjectionSetterCacheTest {
 
         public void setValue(Comparable<?> value) {
             chosen = "comparable: " + value;
+        }
+    }
+
+    /** A value class for the JDK receiver of the loader test: what {@code Thread.setUncaughtExceptionHandler} accepts. */
+    public static class ExceptionHandler implements Thread.UncaughtExceptionHandler {
+        @Override
+        public void uncaughtException(Thread thread, Throwable throwable) {
+        }
+    }
+
+    /** A receiver of the loader test: a setter for a JDK value class and one for the handler class. */
+    public static class Receiver {
+        private Object accepted;
+
+        public Object getAccepted() {
+            return accepted;
+        }
+
+        public void setValue(String value) {
+            accepted = value;
+        }
+
+        public void setHandler(Thread.UncaughtExceptionHandler handler) {
+            accepted = handler;
+        }
+    }
+
+    /**
+     * A class loader of its own for the loader test: it defines a nested class of this test
+     * from its class file, so every class it defines is a class of its own — another
+     * {@code Class} object than the one the loader of the test already knows.
+     */
+    private static final class OwnLoader extends ClassLoader {
+        OwnLoader(ClassLoader parent) {
+            super(parent);
+        }
+
+        Class<?> define(Class<?> template) {
+            String resource = template.getName().replace('.', '/') + ".class";
+            try (InputStream in = template.getClassLoader().getResourceAsStream(resource)) {
+                byte[] bytes = in.readAllBytes();
+                return defineClass(template.getName(), bytes, 0, bytes.length);
+            } catch (IOException e) {
+                throw new AssertionError("the class file of " + template.getName(), e);
+            }
         }
     }
 }
