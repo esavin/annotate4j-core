@@ -40,6 +40,19 @@ import java.util.Map;
  * objects of one declaration, a missing setter, a field that does not belong to the
  * target class and {@code null} arguments.
  *
+ * <p>{@link MemberCache#setterRequests} counts the asks, and what the counter of the
+ * computations can not show rests on it: that a reader asks the cache at all. A pair is
+ * computed once, by whoever asks for it first, so {@code settersComputed} looks the same
+ * whether every read asks the cache or a reader resolves the setter by itself and never
+ * asks — {@code readField} brings the pair into the cache before any other reader runs,
+ * so a {@code GenericLoader.setterOf} that bypassed the cache passed a suite that
+ * counted the computations only. Every site that resolves the setter — {@code readField},
+ * the readers of a {@code String}, a nested structure, an array and a map field through
+ * {@code setterOf}, the field copy of a class switch — is therefore pinned to ask the
+ * cache for every value, by a lower bound: a change that asks the cache once more
+ * passes, a reader that bypasses the cache fails. Each test states its bound and the
+ * sites it counts.
+ *
  * <p>A concurrent test loads structures from several threads at once, in rounds that
  * {@link RacingRounds} starts with every thread running.
  *
@@ -83,6 +96,16 @@ public class MemberCacheSetterCacheTest {
      * the machine of the suite has, and two threads are enough to meet on a cold pair.
      */
     private static final int RACING_THREADS = 4;
+    /**
+     * The warm loads of the request tests: a thousand, so that an ask which is missing
+     * from every load is plainly missing from the counter of the requests.
+     */
+    private static final int WARM_LOADS = 1000;
+    /**
+     * The fields one cast of the copy test copies — and asks a setter for: the three
+     * numbers of the source, which the target inherits.
+     */
+    private static final long COPIED_FIELDS = 3L;
 
     @BeforeMethod
     public void resetCounters() {
@@ -286,6 +309,169 @@ public class MemberCacheSetterCacheTest {
     }
 
     /**
+     * Every read asks the cache for the setter, and a warm read computes nothing. The
+     * counter of the computations can not tell a reader that resolves a setter by itself
+     * and never asks the cache from one that asks: a pair is computed once, by whoever
+     * asks for it first, and then never again — {@code settersComputed} is the same in
+     * both cases. {@link MemberCache#setterRequests} counts the asks and tells them
+     * apart: a reader that asks for every value makes it grow with every read.
+     *
+     * <p>The plainest read, a number. {@code InputStreamLoader.readField} asks the cache
+     * for the setter of every field of a structure before it reads the value, and for a
+     * scalar field nobody else asks. The bound: one ask per load — a thousand warm
+     * loads ask at least a thousand times — and not one computation.
+     */
+    @Test
+    public void testEveryReadOfAScalarFieldAsksTheCache() throws Exception {
+        // the warm-up load brings the pair into the cache
+        assertScalar(load(scalarRecord(1), new ScalarRecord()), 1);
+        // the warm loads count for themselves
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < WARM_LOADS; i++) {
+            assertScalar(load(scalarRecord(i), new ScalarRecord()), i);
+        }
+        assertWarmLoadsAsked(1L, "(readField)");
+    }
+
+    /**
+     * The same for a {@code String} field. Two sites ask for its setter:
+     * {@code InputStreamLoader.readField}, as for every field, and then
+     * {@code GenericLoader.readString} — through {@code setterOf} — for the value it
+     * stores. The bound: two asks per load, so a thousand warm loads ask at least two
+     * thousand times, and not one computation.
+     */
+    @Test
+    public void testEveryReadOfAStringFieldAsksTheCacheTwice() throws Exception {
+        assertName(load(stringRecord("warm-up"), new StringRecord()), "warm-up");
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < WARM_LOADS; i++) {
+            assertName(load(stringRecord("name" + i), new StringRecord()), "name" + i);
+        }
+        assertWarmLoadsAsked(2L, "(readField, then readString for the value it stores)");
+    }
+
+    /**
+     * The same for a nested structure field. Two sites ask for its setter:
+     * {@code InputStreamLoader.readField}, as for every field, and then
+     * {@code GenericLoader.readClassInstance(Field)} — through {@code setterOf} — for
+     * the nested instance it stores. The nested structure declares no ordered field,
+     * so no read inside it asks for a setter and nothing but these two sites can meet
+     * the bound. The bound: two asks per load, so a thousand warm loads ask at least
+     * two thousand times, and not one computation.
+     */
+    @Test
+    public void testEveryReadOfANestedStructureFieldAsksTheCacheTwice() throws Exception {
+        NestedRecord warmUp = load(nestedRecord(), new NestedRecord());
+        Assert.assertNotNull(warmUp.getPoint(), "precondition: the nested structure must be read");
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < WARM_LOADS; i++) {
+            NestedRecord loaded = load(nestedRecord(), new NestedRecord());
+            Assert.assertNotNull(loaded.getPoint(), "load " + i + ": the nested structure must be read");
+        }
+        assertWarmLoadsAsked(2L, "(readField, then readClassInstance(Field) for the value it stores)");
+    }
+
+    /**
+     * The same for an array field. Two sites ask for its setter:
+     * {@code InputStreamLoader.readField}, as for every field, and then
+     * {@code GenericLoader.readArray} — through {@code setterOf} — for the array it
+     * stores; the elements of a primitive array are read without a setter. The bound:
+     * two asks per load, so a thousand warm loads ask at least two thousand times, and
+     * not one computation.
+     */
+    @Test
+    public void testEveryReadOfAnArrayFieldAsksTheCacheTwice() throws Exception {
+        assertCodes(load(arrayRecord(7, 8), new ArrayRecord()), 7, 8);
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < WARM_LOADS; i++) {
+            assertCodes(load(arrayRecord(i, i + 1), new ArrayRecord()), i, i + 1);
+        }
+        assertWarmLoadsAsked(2L, "(readField, then readArray for the value it stores)");
+    }
+
+    /**
+     * The same for a map field the loader creates: the getter returns {@code null}, so
+     * the loader reads the pairs into a new map and installs it through the setter. Two
+     * sites ask for that setter: {@code InputStreamLoader.readField}, as for every
+     * field, and then {@code GenericLoader.readMap} — through {@code setterOf} — before
+     * it reads the first pair (issue 28). The bound: two asks per load, so a thousand
+     * warm loads ask at least two thousand times, and not one computation. A map that
+     * the getter returns pre-initialized is filled in place and asked for once, by
+     * {@code readField} alone — not the structure of this test.
+     */
+    @Test
+    public void testEveryReadOfAMapFieldTheLoaderCreatesAsksTheCacheTwice() throws Exception {
+        MapRecord warmUp = load(mapRecord("warm-up", 1), new MapRecord());
+        Assert.assertEquals(warmUp.getPairs(), Map.of("warm-up", 1), "precondition: the map must be read");
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < WARM_LOADS; i++) {
+            MapRecord loaded = load(mapRecord("key" + i, i), new MapRecord());
+            Assert.assertEquals(loaded.getPairs(), Map.of("key" + i, i), "load " + i + ": the map must be read");
+        }
+        assertWarmLoadsAsked(2L, "(readField, then readMap for the map it creates)");
+    }
+
+    /**
+     * The copy of a class switch asks the cache for every setter it invokes:
+     * {@code CastHelperImpl.cast} resolves the setter of every ordered field of the
+     * source on the class of the inheritor through {@link MemberCache#setter}, one ask
+     * per copied field. The counter of the computations can not tell a copy that
+     * resolves the setters by itself from one that asks (see
+     * {@link #testEveryReadOfAScalarFieldAsksTheCache}). The bound: one ask per copied
+     * field — three here — for one cast on the warm cache, and not one computation.
+     */
+    @Test
+    public void testACastAsksTheCacheOncePerCopiedField() throws Exception {
+        CopiedSource source = copiedSource(1, 2, 3);
+        // the warm-up cast brings the three pairs into the cache
+        new CastHelperImpl().cast(source, new CopiedTarget());
+        // the counted cast counts for itself
+        MemberCache.resetCounters();
+
+        CopiedTarget target = new CopiedTarget();
+        Assert.assertSame(target, new CastHelperImpl().cast(source, target), "the cast must return the inheritor");
+        Assert.assertEquals(target.getFirst(), 1, "the first field must be copied");
+        Assert.assertEquals(target.getSecond(), 2, "the second field must be copied");
+        Assert.assertEquals(target.getThird(), 3, "the third field must be copied");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L,
+                "a warm cast must compute no setter: the entries of the pairs are reused");
+        assertAtLeast(MemberCache.setterRequests.sum(), COPIED_FIELDS,
+                "every copied field must be asked of the cache (CastHelperImpl.cast)");
+    }
+
+    /**
+     * A call that is rejected before the cache is no request: a {@code null} argument,
+     * a field that does not belong to the target class. Neither the computations nor
+     * the requests move for it — the counter of the requests counts the calls that
+     * reach the cache, whatever answer they get.
+     */
+    @Test
+    public void testARejectedLookupIsNotARequest() throws Exception {
+        Field name = Record.class.getDeclaredField("name");
+        Assert.assertNotNull(foreignFieldMessage(String.class, name), "a field of an unrelated class is rejected");
+        try {
+            MemberCache.setter(null, name);
+            Assert.fail("a null target must be rejected");
+        } catch (NullPointerException e) {
+            // the rejection this test is about
+        }
+        try {
+            MemberCache.setter(Record.class, null);
+            Assert.fail("a null field must be rejected");
+        } catch (NullPointerException e) {
+            // the rejection this test is about
+        }
+        Assert.assertEquals(MemberCache.setterRequests.sum(), 0L,
+                "a call rejected before the cache must not be counted as a request");
+        assertNoCounters();
+    }
+
+    /**
      * Several threads load several structures at the same time, each structure in a
      * round of its own, on a cold cache: no load fails, every loaded record equals the
      * record of a sequential load, and the setter of every pair is computed once,
@@ -383,6 +569,44 @@ public class MemberCacheSetterCacheTest {
         Assert.assertEquals(child.getOwn(), own, "the own field of the inheritor, read after the switch");
     }
 
+    private static void assertScalar(ScalarRecord record, int number) {
+        Assert.assertEquals(record.getNumber(), number, "the number field of the record");
+    }
+
+    private static void assertName(StringRecord record, String name) {
+        Assert.assertEquals(record.getName(), name, "the string field of the record");
+    }
+
+    private static void assertCodes(ArrayRecord record, int first, int second) {
+        Assert.assertEquals(record.getCodes(), new int[]{first, second}, "the array field of the record");
+    }
+
+    /**
+     * What every request test of a load asserts after its warm loads: the loads
+     * computed nothing, and they asked the cache for the setter at least
+     * {@code asksPerLoad} times per load — a lower bound, see {@link #assertAtLeast}.
+     *
+     * @param asksPerLoad the sites that ask for the setter of the field in one load
+     * @param sites       those sites, for the failure message
+     */
+    private static void assertWarmLoadsAsked(long asksPerLoad, String sites) {
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L,
+                "a warm load must compute no setter: the entries of the pairs are reused");
+        assertAtLeast(MemberCache.setterRequests.sum(), asksPerLoad * WARM_LOADS,
+                "every warm load must ask the cache for the setter of its field " + sites);
+    }
+
+    /**
+     * A lower bound on a counter of requests, never an exact number: a change that asks
+     * the cache once more passes, and one that asks less than the bound — a reader that
+     * resolves the setter by itself — fails.
+     */
+    private static void assertAtLeast(long actual, long bound, String what) {
+        if (actual < bound) {
+            Assert.fail(what + ": at least " + bound + " asks expected, but the cache was asked " + actual + " times");
+        }
+    }
+
     private static void assertNoCounters() {
         Assert.assertEquals(MemberCache.settersComputed.sum(), 0L, "no setter may be computed");
         Assert.assertEquals(MemberCache.fieldsComputed.sum(), 0L, "no field array may be computed");
@@ -470,6 +694,55 @@ public class MemberCacheSetterCacheTest {
         out.writeByte(0);
         out.writeInt(x);
         return buf.toByteArray();
+    }
+
+    /** The stream of a {@link ScalarRecord}: one {@code int}. */
+    private static byte[] scalarRecord(int number) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        new DataOutputStream(buf).writeInt(number);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a {@link StringRecord}: one null-terminated string. */
+    private static byte[] stringRecord(String name) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.write(name.getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a {@link NestedRecord}: nothing — the nested structure declares no ordered field. */
+    private static byte[] nestedRecord() {
+        return new byte[0];
+    }
+
+    /** The stream of an {@link ArrayRecord}: the two {@code int}s of the array. */
+    private static byte[] arrayRecord(int first, int second) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(first);
+        out.writeInt(second);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a {@link MapRecord}: one pair, a terminated string and an {@code int}. */
+    private static byte[] mapRecord(String key, int value) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.write(key.getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        out.writeInt(value);
+        return buf.toByteArray();
+    }
+
+    /** A {@link CopiedSource} with its three numbers set, as a class switch leaves the root: fully read. */
+    private static CopiedSource copiedSource(int first, int second, int third) {
+        CopiedSource source = new CopiedSource();
+        source.setFirst(first);
+        source.setSecond(second);
+        source.setThird(third);
+        return source;
     }
 
     /**
@@ -838,5 +1111,147 @@ public class MemberCacheSetterCacheTest {
         public int getValue() {
             return value;
         }
+    }
+
+    /**
+     * A structure with one scalar field: only {@code readField} asks for its setter.
+     * Its pair belongs to {@link #testEveryReadOfAScalarFieldAsksTheCache}.
+     */
+    public static class ScalarRecord {
+        @FieldOrder(index = 1)
+        private int number;
+
+        public int getNumber() {
+            return number;
+        }
+
+        public void setNumber(int number) {
+            this.number = number;
+        }
+    }
+
+    /**
+     * A structure with one {@code String} field: {@code readField} and {@code readString}
+     * ask for its setter. Its pair belongs to
+     * {@link #testEveryReadOfAStringFieldAsksTheCacheTwice}.
+     */
+    public static class StringRecord {
+        @FieldOrder(index = 1)
+        private String name;
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+    }
+
+    /**
+     * A structure with one nested structure field: {@code readField} and
+     * {@code readClassInstance(Field)} ask for its setter. Its pair belongs to
+     * {@link #testEveryReadOfANestedStructureFieldAsksTheCacheTwice}.
+     */
+    public static class NestedRecord {
+        @FieldOrder(index = 1)
+        private Empty point;
+
+        public Empty getPoint() {
+            return point;
+        }
+
+        public void setPoint(Empty point) {
+            this.point = point;
+        }
+    }
+
+    /**
+     * The nested structure of {@link NestedRecord}: it declares no ordered field, so
+     * the loader asks for no setter while it reads it.
+     */
+    public static class Empty {
+    }
+
+    /**
+     * A structure with one array field: {@code readField} and {@code readArray} ask for
+     * its setter. Its pair belongs to
+     * {@link #testEveryReadOfAnArrayFieldAsksTheCacheTwice}.
+     */
+    public static class ArrayRecord {
+        @FieldOrder(index = 1)
+        @ContainerSize(value = 2)
+        private int[] codes;
+
+        public int[] getCodes() {
+            return codes;
+        }
+
+        public void setCodes(int[] codes) {
+            this.codes = codes;
+        }
+    }
+
+    /**
+     * A structure with one map field that the loader creates — the getter returns
+     * {@code null} —: {@code readField} and {@code readMap} ask for its setter. Its pair
+     * belongs to {@link #testEveryReadOfAMapFieldTheLoaderCreatesAsksTheCacheTwice}.
+     */
+    public static class MapRecord {
+        @FieldOrder(index = 1)
+        @ContainerSize(value = 1)
+        private Map<String, Integer> pairs;
+
+        public Map<String, Integer> getPairs() {
+            return pairs;
+        }
+
+        public void setPairs(Map<String, Integer> pairs) {
+            this.pairs = pairs;
+        }
+    }
+
+    /**
+     * The source of the copy test: three numbers, each with a setter. Its three pairs
+     * with {@link CopiedTarget} belong to {@link #testACastAsksTheCacheOncePerCopiedField}.
+     */
+    public static class CopiedSource {
+        @FieldOrder(index = 1)
+        private int first;
+        @FieldOrder(index = 2)
+        private int second;
+        @FieldOrder(index = 3)
+        private int third;
+
+        public int getFirst() {
+            return first;
+        }
+
+        public void setFirst(int first) {
+            this.first = first;
+        }
+
+        public int getSecond() {
+            return second;
+        }
+
+        public void setSecond(int second) {
+            this.second = second;
+        }
+
+        public int getThird() {
+            return third;
+        }
+
+        public void setThird(int third) {
+            this.third = third;
+        }
+    }
+
+    /**
+     * The target of the copy test: it inherits the three fields, and the setters one
+     * cast asks the cache for are resolved against this class.
+     */
+    public static class CopiedTarget extends CopiedSource {
     }
 }

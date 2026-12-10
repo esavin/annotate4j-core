@@ -238,6 +238,18 @@ public final class MemberCache {
      * ambiguous injection — is not counted.
      */
     static final LongAdder injectionSettersComputed = new LongAdder();
+    /**
+     * Requests for the setter of a field: one increment per call of {@link #setter}
+     * that passes its argument checks. A seam for the tests of this round: nothing
+     * increments it yet.
+     */
+    static final LongAdder setterRequests = new LongAdder();
+    /**
+     * Requests for the setter of an injected value: one increment per call of
+     * {@link #injectionSetter} that passes its argument checks. A seam for the tests of
+     * this round: nothing increments it yet.
+     */
+    static final LongAdder injectionSetterRequests = new LongAdder();
 
     private MemberCache() {
     }
@@ -769,7 +781,7 @@ public final class MemberCache {
     }
 
     /**
-     * Sets the five counters back to zero. For tests and audits only: nothing in the
+     * Sets the seven counters back to zero. For tests and audits only: nothing in the
      * library calls it.
      */
     static void resetCounters() {
@@ -778,5 +790,7 @@ public final class MemberCache {
         unorderedFieldsExamined.reset();
         settersComputed.reset();
         injectionSettersComputed.reset();
+        setterRequests.reset();
+        injectionSetterRequests.reset();
     }
 }

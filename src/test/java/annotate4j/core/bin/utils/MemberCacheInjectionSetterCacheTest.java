@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
 import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -54,6 +55,15 @@ import java.util.logging.Logger;
  * its counter, never by garbage collection: a test of this suite can not rely on a
  * collection happening at a certain moment.
  *
+ * <p>{@link MemberCache#injectionSetterRequests} counts the asks, and what the counter of
+ * the resolutions can not show rests on it: that an injection asks the cache at all. A
+ * key is resolved once, by whoever asks for it first, so {@code injectionSettersComputed}
+ * looks the same whether every injection asks the cache or resolves the setter by itself
+ * and never asks. The one site that injects, {@code InputStreamLoader.injectVariable}, is
+ * therefore pinned to ask the cache for every key of every instance — by a lower bound,
+ * in every mode of the cache: a change that asks the cache once more passes, an
+ * injection that bypasses the cache fails. Each test states its bound.
+ *
  * <p>A concurrent test loads structures with an injected value from several threads at
  * once — into a class that accepts it, a class without a setter and an ambiguous one.
  *
@@ -90,6 +100,18 @@ public class MemberCacheInjectionSetterCacheTest {
      * the machine of the suite has, and two threads are enough to meet on a cold key.
      */
     private static final int RACING_THREADS = 4;
+    /**
+     * The instances of the request tests: every one is injected with every key — a
+     * thousand, so that an ask which is missing from every injection is plainly missing
+     * from the counter of the requests.
+     */
+    private static final int INJECTED_INSTANCES = 1000;
+    /** The keys of the request tests that {@link Receiver} accepts: one for each of its setters. */
+    private static final int ACCEPTED_KEYS = 3;
+    /** The keys of the request tests that {@link Plain} has no setter for. */
+    private static final int MISSING_KEYS = 2;
+    /** The keys of the request tests whose value class is hidden, and is therefore never stored. */
+    private static final int HIDDEN_KEYS = 2;
 
     @BeforeMethod
     public void resetCounters() {
@@ -501,6 +523,203 @@ public class MemberCacheInjectionSetterCacheTest {
                     "the message must be the one of the check of the lookup");
         }
         Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no key may be resolved");
+    }
+
+    /**
+     * Every injection asks the cache for the setter, and a warm injection resolves
+     * nothing. The counter of the resolutions can not tell an injection that resolves a
+     * setter by itself and never asks the cache from one that asks: a key is resolved
+     * once, by whoever asks for it first, and then never again —
+     * {@code injectionSettersComputed} is the same in both cases.
+     * {@link MemberCache#injectionSetterRequests} counts the asks and tells them apart:
+     * an injection that asks for every key makes it grow with every instance.
+     *
+     * <p>A class that accepts the value. One site injects,
+     * {@code InputStreamLoader.injectVariable}, and it asks the cache once per key.
+     * The bound: one ask per key per instance — a thousand instances of
+     * {@link Receiver}, each injected with its three keys, ask at least three thousand
+     * times — and not one resolution.
+     */
+    @Test
+    public void testEveryInjectionIntoAClassThatAcceptsTheValueAsksTheCache() throws Exception {
+        Map<String, Object> injected = acceptedValues();
+        Assert.assertEquals(injected.size(), ACCEPTED_KEYS, "precondition: one value per key of the bound");
+        // the warm-up injection brings the three keys into the cache
+        InputStreamLoader.injectVariable(new Receiver(), injected);
+        // the counted injections count for themselves
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < INJECTED_INSTANCES; i++) {
+            Receiver target = new Receiver();
+            InputStreamLoader.injectVariable(target, injected);
+            Assert.assertNotNull(target.getAccepted(), "instance " + i + ": a setter of the target must be invoked");
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L,
+                "a warm injection must resolve nothing: the entries of the keys are reused");
+        assertAtLeast(MemberCache.injectionSetterRequests.sum(), (long) INJECTED_INSTANCES * ACCEPTED_KEYS,
+                "every injection must ask the cache for the setter of every key the target accepts");
+    }
+
+    /**
+     * The same for a class that has no setter for the injected keys: "no suitable
+     * setter" is a cached answer, so the resolutions stop after the warm-up injection
+     * while every injection still asks. The bound: one ask per key per instance — a
+     * thousand instances of {@link Plain}, each injected with two keys it has no setter
+     * for, ask at least two thousand times — and not one resolution. That every
+     * instance really got both keys is what the WARNINGs say: one per key per instance,
+     * logged by the public two-argument {@code injectVariable}, which has no load tree
+     * to share the warn-once set with.
+     */
+    @Test
+    public void testEveryInjectionIntoAClassWithoutASetterAsksTheCache() throws Exception {
+        Map<String, Object> injected = missingValues();
+        Assert.assertEquals(injected.size(), MISSING_KEYS, "precondition: one value per key of the bound");
+        // the warm-up injection brings the two "no suitable setter" answers into the cache
+        injectIntoPlainInstances(injected, 1);
+        MemberCache.resetCounters();
+
+        List<LogRecord> warnings = injectIntoPlainInstances(injected, INJECTED_INSTANCES);
+        for (String key : injected.keySet()) {
+            Assert.assertEquals(missingSetterWarningsOf(warnings, key), INJECTED_INSTANCES,
+                    "every instance must be asked for the key '" + key + "': once per injection");
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L,
+                "a warm injection must resolve nothing: 'no suitable setter' is a cached answer");
+        assertAtLeast(MemberCache.injectionSetterRequests.sum(), (long) INJECTED_INSTANCES * MISSING_KEYS,
+                "every injection must ask the cache for the setter of every key the target has no setter for");
+    }
+
+    /**
+     * The same for a value class the cache never keeps: a weak hidden class (JEP 371)
+     * and an array of one are answered without an entry, by a lookup on every call —
+     * the rule of lifetime of the cache — but that lookup runs inside the cache, and
+     * the injection still asks for it. The bound: one ask per key per instance — a
+     * thousand instances of {@link Receiver}, each injected with a hidden value and an
+     * array of one, ask at least two thousand times; and since nothing is stored, every
+     * ask is answered by a resolution: at least two thousand of them as well.
+     */
+    @Test
+    public void testEveryInjectionOfAHiddenValueClassAsksTheCache() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(ExceptionHandler.class);
+        Object instance = hidden.getDeclaredConstructor().newInstance();
+        Object array = Array.newInstance(hidden, 1);
+        Map<String, Object> injected = new HashMap<>();
+        injected.put("handler", instance);
+        injected.put("handlers", array);
+        Assert.assertEquals(injected.size(), HIDDEN_KEYS, "precondition: one value per key of the bound");
+        Receiver warmUp = new Receiver();
+        InputStreamLoader.injectVariable(warmUp, injected);
+        Assert.assertNotNull(warmUp.getAccepted(), "precondition: the target accepts a value of the hidden class");
+        MemberCache.resetCounters();
+
+        for (int i = 0; i < INJECTED_INSTANCES; i++) {
+            Receiver target = new Receiver();
+            InputStreamLoader.injectVariable(target, injected);
+            Assert.assertNotNull(target.getAccepted(), "instance " + i + ": a setter of the target must be invoked");
+        }
+        assertAtLeast(MemberCache.injectionSetterRequests.sum(), (long) INJECTED_INSTANCES * HIDDEN_KEYS,
+                "every injection of a hidden value class must ask the cache for the setter of every key");
+        assertAtLeast(MemberCache.injectionSettersComputed.sum(), (long) INJECTED_INSTANCES * HIDDEN_KEYS,
+                "a hidden value class is resolved on every injection, since nothing is stored");
+    }
+
+    /**
+     * A call that is rejected before the cache is no request: a {@code null} receiver,
+     * a {@code null} value class. Neither the resolutions nor the requests move for it
+     * — the counter of the requests counts the calls that reach the cache, whatever
+     * answer they get.
+     */
+    @Test
+    public void testARejectedLookupIsNotARequest() throws Exception {
+        try {
+            MemberCache.injectionSetter(null, "value", String.class);
+            Assert.fail("a null receiver must be rejected");
+        } catch (NullPointerException e) {
+            // the rejection this test is about
+        }
+        try {
+            MemberCache.injectionSetter(Plain.class, "value", null);
+            Assert.fail("a null value class must be rejected");
+        } catch (NullPointerException e) {
+            // the rejection this test is about
+        }
+        Assert.assertEquals(MemberCache.injectionSetterRequests.sum(), 0L,
+                "a call rejected before the cache must not be counted as a request");
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no key may be resolved");
+    }
+
+    /**
+     * A lower bound on a counter of requests, never an exact number: a change that asks
+     * the cache once more passes, and one that asks less than the bound — an injection
+     * that resolves the setter by itself — fails.
+     */
+    private static void assertAtLeast(long actual, long bound, String what) {
+        if (actual < bound) {
+            Assert.fail(what + ": at least " + bound + " asks expected, but the cache was asked " + actual + " times");
+        }
+    }
+
+    /** The values {@link Receiver} accepts: one for each of its three setters, under the key that names it. */
+    private static Map<String, Object> acceptedValues() {
+        Map<String, Object> injected = new HashMap<>();
+        injected.put("value", "a String");
+        injected.put("handler", new ExceptionHandler());
+        injected.put("handlers", new ExceptionHandler[]{new ExceptionHandler()});
+        return injected;
+    }
+
+    /** Two values {@link Plain} has no setter for: a handler where it only has {@code setValue(int)}, and a {@code String}. */
+    private static Map<String, Object> missingValues() {
+        Map<String, Object> injected = new HashMap<>();
+        injected.put("handler", new ExceptionHandler());
+        injected.put("tag", "a String");
+        return injected;
+    }
+
+    /**
+     * Injects {@code injected} into {@code instances} instances of {@link Plain}, one
+     * after the other through the public two-argument {@code injectVariable}, and
+     * returns the records the logger of the loader wrote meanwhile. While the loop runs
+     * the logger writes to the collecting handler alone: the missing-setter WARNING
+     * comes once per key per instance there, and the output of the suite does not need
+     * two thousand of them.
+     */
+    private static List<LogRecord> injectIntoPlainInstances(Map<String, Object> injected, int instances)
+            throws ResolveException {
+        Logger logger = Logger.getLogger(InputStreamLoader.class.getName());
+        Level previousLevel = logger.getLevel();
+        boolean previousParentHandlers = logger.getUseParentHandlers();
+        List<LogRecord> records = new ArrayList<>();
+        Handler handler = warningCollectingHandler(records);
+        logger.addHandler(handler);
+        logger.setUseParentHandlers(false);
+        logger.setLevel(Level.WARNING);
+        try {
+            for (int i = 0; i < instances; i++) {
+                InputStreamLoader.injectVariable(new Plain(), injected);
+            }
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+            logger.setUseParentHandlers(previousParentHandlers);
+        }
+        return records;
+    }
+
+    /**
+     * The WARNINGs of {@code records} that report {@code key} as a variable
+     * {@link Plain} has no suitable setter for.
+     */
+    private static int missingSetterWarningsOf(List<LogRecord> records, String key) {
+        String message = "Can not inject variable '" + key + "' into "
+                + Plain.class.getName() + ": no suitable setter found";
+        int warnings = 0;
+        for (LogRecord record : records) {
+            if (record.getLevel().intValue() == Level.WARNING.intValue() && message.equals(record.getMessage())) {
+                warnings++;
+            }
+        }
+        return warnings;
     }
 
     private static void assertSetter(Method setter, String name, Class<?> declaringClass) {
