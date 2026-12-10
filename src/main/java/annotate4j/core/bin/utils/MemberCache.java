@@ -143,13 +143,14 @@ public final class MemberCache {
      * else: nothing is declared below the class itself (issue 25), so the result is empty
      * and neither the cache nor the declared fields are touched.
      *
-     * <p><b>Identity of the fields.</b> A pair the check lets through always gets an
-     * entry, in the map of the asked class (it extends or implements the parent class,
-     * or the parent class is {@link Object}). Two calls for one class pair therefore
-     * return two arrays whose elements are the same {@code Field} objects, for as long
-     * as the entry lives — the life of the class. No more than that holds: an entry
-     * computed for another parent class may hold another {@code Field} object for the
-     * same declared field, so a caller that keeps {@code Field} objects may compare
+     * <p><b>Identity of the fields.</b> A pair the check lets through gets an entry, in
+     * the map of the asked class (it extends or implements the parent class, or the
+     * parent class is {@link Object}), whenever its computation succeeds; a pair that
+     * fails — a duplicate {@link FieldOrder} index — gets none. Two calls for one class
+     * pair therefore return two arrays whose elements are the same {@code Field} objects,
+     * for as long as the entry lives — the life of the class. No more than that holds: an
+     * entry computed for another parent class may hold another {@code Field} object for
+     * the same declared field, so a caller that keeps {@code Field} objects may compare
      * them by identity inside one class pair only.
      *
      * @param instanceClass the class whose ordered fields below {@code parentClass} are returned
@@ -206,8 +207,9 @@ public final class MemberCache {
      * class that implements an interface asked as the parent — is computed for the entry
      * of the class below instead, every time that entry is computed, and stores nothing.
      *
-     * <p>No check of the parent class runs here: {@link #orderedFields} has checked the
-     * pair, and the walk asks superclasses only.
+     * <p>Nothing is rejected here: {@link #orderedFields} has checked the pair, and the
+     * walk asks superclasses only. The one test below does not reject either — it decides
+     * only whether the result is stored.
      */
     private static Field[] entry(Class<?> instanceClass, Class<?> parentClass) {
         if (parentClass != Object.class && !parentClass.isAssignableFrom(instanceClass)) {

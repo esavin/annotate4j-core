@@ -477,6 +477,7 @@ public class MemberCacheCountersTest {
     }
 
     private static void assertDuplicateIsNotCached(Object instance, String expectedMessage) {
+        IllegalStateException first = null;
         for (int call = 1; call <= 3; call++) {
             long declaredBefore = MemberCache.declaredFieldsExamined.sum();
             try {
@@ -485,6 +486,13 @@ public class MemberCacheCountersTest {
             } catch (IllegalStateException e) {
                 Assert.assertEquals(e.getMessage(), expectedMessage,
                         "call " + call + " must throw the same IllegalStateException with the same message");
+                if (first != null) {
+                    // by identity, not by message only: an exception object stored by a
+                    // mutant and rethrown would carry the same message
+                    Assert.assertNotSame(first, e, "call " + call + " must throw a newly built exception, "
+                            + "not the exception object of an earlier call");
+                }
+                first = e;
             }
             Assert.assertTrue(MemberCache.declaredFieldsExamined.sum() > declaredBefore,
                     "call " + call + " must examine the declared fields again: a failed computation is not cached");

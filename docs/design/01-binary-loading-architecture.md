@@ -156,7 +156,8 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
 - **Superclass levels come from their own entries.** The entry of a class takes the ordered
   fields of a superclass from the entry of that superclass for the same parent class —
   `entry(superClass, parentClass)`, a private method of `MemberCache` that holds
-  `computeIfAbsent` and the copy, without the check of the parent class — instead of walking
+  `computeIfAbsent` and the copy and rejects nothing — its one test decides only whether
+  the result is stored — instead of walking
   the class again. That holds wherever the superclass extends or implements the parent class
   (rule 3 of "Storage"): a superclass above the one that implements an interface asked as the
   parent class gets no entry — its part of the chain is computed for the entry of the class
