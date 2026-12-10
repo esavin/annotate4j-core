@@ -25,12 +25,17 @@ import java.util.concurrent.atomic.LongAdder;
  *
  * <p><b>For how long.</b> For the life of the class. The entries live in a
  * {@link ClassValue}: one map per instance class, keyed by the parent class. An entry
- * therefore dies together with its class, and no static state pins a class or its
- * classloader. {@link #orderedFields} keeps that true by checking the parent class before
- * it touches the cache (its Javadoc states the precondition and what it rejects): an
- * entry keyed by a foreign class in the map of a class that never dies — {@code Object},
- * asked for it at the top of the walk, or a primitive asked for itself — would keep that
- * class and its classloader alive forever.
+ * therefore dies together with its class, and it pins nothing younger as long as the
+ * class whose map holds it extends or implements the parent class that keys it
+ * ({@link Object} included): the parent class is then defined by the classloader of
+ * that class or by an ancestor of it, never by a younger one. Every parent class
+ * {@code FieldsBuilder.buildFields} passes meets this condition.
+ * {@link #orderedFields} keeps classes that are no ancestor at all out as well, by
+ * checking the parent class before it touches the cache (its Javadoc states the
+ * precondition, what it rejects, and the one other parent class a direct caller should
+ * avoid): an entry keyed by such a foreign class in the map of a class that never dies —
+ * {@code Object}, asked for it at the top of the walk, or a primitive asked for itself —
+ * would keep that class and its classloader alive forever.
  *
  * <p><b>Thread safety.</b> The cache may be used from any number of threads at once. An
  * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a pair that gets
@@ -104,9 +109,20 @@ public final class MemberCache {
      * ancestor of {@code instanceClass}. An ancestor that is not on the superclass chain
      * is a legal parent — an interface the class implements, an array class for an array
      * class: the walk does not meet it and ends at {@link Object}, so the whole chain is
-     * ordered. The parent class is checked here, once, before anything is touched; the
-     * walk up the hierarchy does not check it again. Any other parent class — one that is
-     * neither {@link Object} nor an ancestor — is rejected with the same
+     * ordered. The entries keyed by such a parent class live in the maps of all classes
+     * of the chain. That is harmless for the classes that extend or implement the parent
+     * class — for an array class the asked class is the only one, its superclass being
+     * {@link Object} — because the parent class is then defined by the classloader of
+     * such a class or by an ancestor of it. A class of the chain that does not implement
+     * the interface keeps the interface alive as long as it lives, and its classloader
+     * too when that is younger — an interface of the application above a superclass from
+     * a library. Every parent class {@code FieldsBuilder.buildFields} passes is free of
+     * this; a direct caller that can meet the case asks for {@link Object} or for a class
+     * of the superclass chain instead.
+     *
+     * <p>The parent class is checked once, here, before anything is touched; the walk up
+     * the hierarchy does not check it again. A parent class that is neither
+     * {@link Object} nor an ancestor is rejected with the same
      * {@link IllegalArgumentException} that {@code FieldsBuilder.buildFields} throws for a
      * parent object outside the hierarchy (one check for both entry points). Nothing is
      * touched then: not even the map of the instance class is created, no entry is

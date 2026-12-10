@@ -128,14 +128,19 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
 ```
 - **Storage.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per instance
   class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
-  as its class and dies with it — no static state pins a class or its classloader. The parent
-  check (below) keeps that true for every entry: a foreign parent class is rejected before the
-  cache is touched, and a legal parent class that is not on the superclass chain (an interface
-  the class implements, an array class for an array class) gets entries in the maps of the
-  classes of the chain only — the walk stops below `Object`, which declares no field, so no
-  entry keyed by such a parent lands in the map of `Object`. Without the check, an entry keyed
-  by a foreign class in the map of a class that never dies (`Object` at the top of the walk, or
-  a primitive asked for itself) would pin that class and its class loader forever.
+  as its class and dies with it. Nothing younger is pinned when the class whose map holds an
+  entry extends or implements the parent class that keys it (`Object` included): the parent
+  class is then defined by the classloader of that class or by an ancestor of it. Every
+  parent class `FieldsBuilder.buildFields` passes meets this condition. The parent check
+  (below) keeps foreign classes out: a parent class that is no ancestor at all is rejected
+  before the cache is touched, and the walk stops below `Object`, which declares no field,
+  so no entry keyed by another class lands in the map of `Object`. Without the check, an
+  entry keyed by a foreign class in the map of a class that never dies (`Object` at the top
+  of the walk, or a primitive asked for itself) would pin that class and its class loader
+  forever. One case is left to direct callers of `MemberCache.orderedFields`: a parent
+  class outside the superclass chain gets entries in the maps of all classes of the chain,
+  and a class of the chain that does not implement that interface keeps the interface —
+  and, when it is younger, its class loader — alive as long as it lives.
 - **One entry per pair, computed once when the computation succeeds.** An entry is created only
   by `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
   threads that meet the same pair at the same time get one computation, and each of them its
