@@ -280,8 +280,30 @@ public final class MemberCache {
      * by itself, and the counter of the requests can.
      */
     static final LongAdder injectionSetterRequests = new LongAdder();
+    /**
+     * No-argument constructors resolved. A seam of the red commit of task B.3 of the
+     * loader performance plan: it counts every lookup of the constructor that the call
+     * sites run themselves, before the cache exists.
+     */
+    static final LongAdder constructorsComputed = new LongAdder();
+    /**
+     * Requests for the no-argument constructor of a class. A seam of the red commit of
+     * task B.3 of the loader performance plan, counted together with
+     * {@link #constructorsComputed}.
+     */
+    static final LongAdder constructorRequests = new LongAdder();
 
     private MemberCache() {
+    }
+
+    /**
+     * Temporary seam of the red commit of task B.3 of the loader performance plan: counts
+     * a lookup of the no-argument constructor of a class that a call site runs itself, as
+     * the uncached code does today. The commit that adds the cache removes it.
+     */
+    public static void countConstructorLookup() {
+        constructorsComputed.increment();
+        constructorRequests.increment();
     }
 
     /**
@@ -835,7 +857,7 @@ public final class MemberCache {
     }
 
     /**
-     * Sets the seven counters back to zero. For tests and audits only: nothing in the
+     * Sets the nine counters back to zero. For tests and audits only: nothing in the
      * library calls it.
      */
     static void resetCounters() {
@@ -846,5 +868,7 @@ public final class MemberCache {
         injectionSettersComputed.reset();
         setterRequests.reset();
         injectionSetterRequests.reset();
+        constructorsComputed.reset();
+        constructorRequests.reset();
     }
 }

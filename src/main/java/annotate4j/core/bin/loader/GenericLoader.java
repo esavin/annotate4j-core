@@ -469,6 +469,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
     private Object readNestedClassInstance(Class clazz) throws FieldReadException {
         Object obj;
         try {
+            MemberCache.countConstructorLookup();
             obj = clazz.getDeclaredConstructor().newInstance();
             if (isNeedInjection) {
                 try {

@@ -55,6 +55,7 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
             throw new ResolvedClassNotFoundException(object.getClass().getName(), key);
         }
         try {
+            MemberCache.countConstructorLookup();
             V instance = clazz.getDeclaredConstructor().newInstance();
             if (injectedVariable != null) {
                 InputStreamLoader.injectVariable(instance, injectedVariable);
