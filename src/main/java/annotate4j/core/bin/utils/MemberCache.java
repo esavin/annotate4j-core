@@ -144,13 +144,13 @@ public final class MemberCache {
      * and neither the cache nor the declared fields are touched.
      *
      * <p><b>Identity of the fields.</b> A pair the check lets through always gets an
-     * entry — in the map of the asked class, which extends or implements the parent
-     * class. Two calls for one class pair therefore return two arrays whose elements
-     * are the same {@code Field} objects, for as long as the entry lives — the life of
-     * the class. No more than that holds: an entry computed for another parent class
-     * may hold another {@code Field} object for the same declared field, so a caller
-     * that keeps {@code Field} objects may compare them by identity inside one class
-     * pair only.
+     * entry, in the map of the asked class (it extends or implements the parent class,
+     * or the parent class is {@link Object}). Two calls for one class pair therefore
+     * return two arrays whose elements are the same {@code Field} objects, for as long
+     * as the entry lives — the life of the class. No more than that holds: an entry
+     * computed for another parent class may hold another {@code Field} object for the
+     * same declared field, so a caller that keeps {@code Field} objects may compare
+     * them by identity inside one class pair only.
      *
      * @param instanceClass the class whose ordered fields below {@code parentClass} are returned
      * @param parentClass   the class whose own fields and whose ancestors' fields are
