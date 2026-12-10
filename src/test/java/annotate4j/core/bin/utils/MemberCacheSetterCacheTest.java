@@ -1,0 +1,579 @@
+package annotate4j.core.bin.utils;
+
+import annotate4j.core.HasSubclass;
+import annotate4j.core.bin.annotation.ContainerSize;
+import annotate4j.core.bin.annotation.FieldOrder;
+import annotate4j.core.bin.exceptions.FieldReadException;
+import annotate4j.core.bin.loader.InputStreamLoader;
+import org.testng.Assert;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Counters of the field setter cache (loader performance plan, task B.1): the setter of a
+ * field is resolved by reflection once per (runtime class, field) pair, and every further
+ * read of the field — the next value in the same load tree, a later load, another thread —
+ * reuses it. Without the cache the setter of an array field and of a nested structure
+ * field was looked up on every read, and the setter of every other field once per load
+ * tree.
+ *
+ * <p>Performance is checked by counters, never by time. The counters are the package-private
+ * fields of {@link MemberCache} and are reset before every test. A test that expects exact
+ * numbers relies on a cold cache for its pairs: the structure classes are declared in this
+ * test class and requested by no other test, and the pairs of one such test are requested
+ * by no other test method either, so the numbers hold in any test order.
+ *
+ * @author Eugene Savin
+ */
+public class MemberCacheSetterCacheTest {
+
+    /**
+     * The (runtime class, field) pairs one load of a {@link ListRecord} meets:
+     * (ListRecord, count), (ListRecord, leaves), (Leaf, inner), (Leaf, codes), (Inner, x).
+     */
+    private static final long LIST_RECORD_PAIRS = 5L;
+    /**
+     * The pairs one load of a {@link Record} meets: (Record, number), (Record, name),
+     * (Record, point), (Record, codes), (Record, pairs), (Point, x).
+     */
+    private static final long RECORD_PAIRS = 6L;
+    /** The pairs one load of a {@link RacingRecord} meets: (RacingRecord, name), (RacingRecord, point), (RacingPoint, x). */
+    private static final long RACING_RECORD_PAIRS = 3L;
+    /**
+     * The setters one class switch of a {@link SwitchRoot} resolves: the two fields of the
+     * root's hierarchy are read through the root's setters and copied through the
+     * inheritor's — the target class is part of the key — and the own field of the inheritor
+     * is read through the inheritor's setter.
+     */
+    private static final long SWITCH_SETTERS = 5L;
+    /**
+     * The bound every racing thread is joined with. No performance claim hangs on it: a
+     * thread still alive afterwards means the loads do not return at all — a deadlock,
+     * which must fail the suite instead of hanging it.
+     */
+    private static final long JOIN_MILLIS = TimeUnit.MINUTES.toMillis(1);
+
+    @BeforeMethod
+    public void resetCounters() {
+        MemberCache.resetCounters();
+    }
+
+    /**
+     * One load tree reads a thousand values of every field of a structure — here a nested
+     * structure field and an array field in every element of a list. The warm-up load
+     * computes the setter of every (runtime class, field) pair once, and the thousand
+     * further values compute nothing.
+     */
+    @Test
+    public void testThousandValuesOfOneFieldComputeTheSetterOnce() throws Exception {
+        // the warm-up load on the cold cache: one value of every field
+        ListRecord warmUp = load(listRecord(1), new ListRecord());
+        assertLeaves(warmUp, 1);
+        long computedByWarmUp = MemberCache.settersComputed.sum();
+
+        // a thousand further values of every field, read by one load tree
+        ListRecord loaded = load(listRecord(1000), new ListRecord());
+        assertLeaves(loaded, 1000);
+        Assert.assertEquals(MemberCache.settersComputed.sum() - computedByWarmUp, 0L,
+                "a thousand further values of one field must compute no setter: the entries of the pairs are reused");
+        Assert.assertEquals(computedByWarmUp, LIST_RECORD_PAIRS,
+                "the warm-up load must compute exactly one setter per (runtime class, field) pair of the structure");
+    }
+
+    /**
+     * A thousand load trees of their own, one record each, over every kind of field. The
+     * cache is not the load tree's: the setter is computed once in total, by the first
+     * load, and every later load tree reuses it.
+     */
+    @Test
+    public void testThousandSeparateLoadTreesComputeTheSetterOnce() throws Exception {
+        for (int i = 0; i < 1000; i++) {
+            assertRecord(load(record(i), new Record()), i);
+        }
+        Assert.assertEquals(MemberCache.settersComputed.sum(), RECORD_PAIRS,
+                "a thousand load trees of their own must compute the setter once in total");
+    }
+
+    /**
+     * A class switch reads the fields of the root's hierarchy through the root's setters,
+     * copies them into the inheritor through the inheritor's setters, and reads the own
+     * fields of the inheritor. A second load tree repeats none of that: the target class
+     * is part of the key, and the cache spans the load trees.
+     */
+    @Test
+    public void testAClassSwitchOfALaterLoadTreeComputesNoSetterAgain() throws Exception {
+        SwitchChild first = (SwitchChild) load(switchRecord(1, 7), new SwitchRoot());
+        assertSwitched(first, 1, 7);
+        Assert.assertEquals(MemberCache.settersComputed.sum(), SWITCH_SETTERS,
+                "one setter per (target class, field): two fields read and copied, one field of the inheritor");
+
+        SwitchChild second = (SwitchChild) load(switchRecord(2, 8), new SwitchRoot());
+        assertSwitched(second, 2, 8);
+        Assert.assertEquals(MemberCache.settersComputed.sum(), SWITCH_SETTERS,
+                "a second load tree must compute no setter again");
+    }
+
+    /**
+     * Two sibling subclasses declare their own setter for a field inherited from a common
+     * parent. Each sibling gets its own — the runtime class is part of the key (issue 11)
+     * — so the one inherited field costs two computations, one per sibling, and the
+     * second sibling is populated through its own setter, never through the first one's.
+     */
+    @Test
+    public void testSiblingsEachGetTheirOwnSetter() throws Exception {
+        SiblingLeft left = load(siblingRecord(42), new SiblingLeft());
+        Assert.assertEquals(left.getValue(), 42, "the first sibling must receive the value read from the stream");
+        Assert.assertEquals(left.getSetterOwner(), "left", "the first sibling must be populated through its own setter");
+
+        SiblingRight right = load(siblingRecord(43), new SiblingRight());
+        Assert.assertEquals(right.getValue(), 43, "the second sibling must receive the value read from the stream");
+        Assert.assertEquals(right.getSetterOwner(), "right",
+                "the second sibling must be populated through its own setter, not through the one of the first");
+
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 2L,
+                "one setter per sibling: the one inherited field must be computed twice");
+    }
+
+    /**
+     * Several threads load the same structure at the same time on a cold cache: no load
+     * fails, every loaded record equals the record of a sequential load, and the setter
+     * of every pair is computed once, however many threads ask for a pair at once.
+     */
+    @Test
+    public void testConcurrentLoadsComputeEachSetterOnce() throws Exception {
+        final int threadCount = 8;
+        final int loadsPerThread = 50;
+        final byte[] record = racingRecord("same", 42);
+        final CountDownLatch start = new CountDownLatch(1);
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final RacingRecord[][] loaded = new RacingRecord[threadCount][loadsPerThread];
+        Thread[] threads = new Thread[threadCount];
+        for (int i = 0; i < threadCount; i++) {
+            final int threadIndex = i;
+            threads[i] = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int j = 0; j < loadsPerThread; j++) {
+                        loaded[threadIndex][j] = load(record, new RacingRecord());
+                    }
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            }, "setter-cache-" + i);
+            // a thread that never returns must not keep the test JVM alive either
+            threads[i].setDaemon(true);
+            threads[i].start();
+        }
+        start.countDown();
+        for (Thread thread : threads) {
+            thread.join(JOIN_MILLIS);
+        }
+        for (Thread thread : threads) {
+            Assert.assertFalse(thread.isAlive(), "thread " + thread.getName()
+                    + " must finish its loads: a load that never returns is a deadlock, not a pass");
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("concurrent loads of one structure must not fail", failure.get());
+        }
+
+        // the sequential load after the race: on the warm cache it computes nothing more
+        RacingRecord reference = load(record, new RacingRecord());
+        Assert.assertEquals(reference.getName(), "same", "the String field of the sequential load");
+        Assert.assertEquals(reference.getPoint().getX(), 42, "the field of the nested structure of the sequential load");
+        for (RacingRecord[] loadedByOneThread : loaded) {
+            for (RacingRecord racingRecord : loadedByOneThread) {
+                Assert.assertNotNull(racingRecord, "every load of every thread must return its record");
+                Assert.assertEquals(racingRecord.getName(), reference.getName(), "the String field must equal the sequential load");
+                Assert.assertEquals(racingRecord.getPoint().getX(), reference.getPoint().getX(),
+                        "the field of the nested structure must equal the sequential load");
+            }
+        }
+        Assert.assertEquals(MemberCache.settersComputed.sum(), RACING_RECORD_PAIRS,
+                "the setter must be computed once per pair, however many threads ask for a pair at once");
+    }
+
+    private static void assertLeaves(ListRecord record, int leafCount) {
+        Assert.assertEquals(record.getCount(), leafCount, "the counter field");
+        Assert.assertEquals(record.getLeaves().size(), leafCount, "the number of the leaves read");
+        for (int i = 0; i < leafCount; i++) {
+            Leaf leaf = record.getLeaves().get(i);
+            Assert.assertEquals(leaf.getInner().getX(), i, "the field of the nested structure of leaf " + i);
+            Assert.assertEquals(leaf.getCodes(), new int[]{i, i}, "the array field of leaf " + i);
+        }
+    }
+
+    private static void assertRecord(Record record, int i) {
+        Assert.assertEquals(record.getNumber(), i, "the number field of record " + i);
+        Assert.assertEquals(record.getName(), "name" + i, "the String field of record " + i);
+        Assert.assertEquals(record.getPoint().getX(), i, "the field of the nested structure of record " + i);
+        Assert.assertEquals(record.getCodes(), new int[]{i, i + 1}, "the array field of record " + i);
+        Assert.assertEquals(record.getPairs(), Map.of("key" + i, i), "the map field of record " + i);
+    }
+
+    private static void assertSwitched(SwitchChild child, int tag, int own) {
+        Assert.assertEquals(child.getTag(), tag, "the field of the base class, read before the switch and copied");
+        Assert.assertEquals(child.getSelector(), 0, "the field of the root class, read before the switch and copied");
+        Assert.assertEquals(child.getOwn(), own, "the own field of the inheritor, read after the switch");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T load(byte[] data, T instance) throws FieldReadException {
+        return (T) new InputStreamLoader(new ByteArrayInputStream(data), instance).load();
+    }
+
+    /**
+     * The stream of a {@link ListRecord} with {@code leafCount} leaves: the counter, then
+     * per leaf the {@code int} of the nested structure and the two {@code int}s of the
+     * array, both {@code i} for leaf {@code i}.
+     */
+    private static byte[] listRecord(int leafCount) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(leafCount);
+        for (int i = 0; i < leafCount; i++) {
+            out.writeInt(i);
+            out.writeInt(i);
+            out.writeInt(i);
+        }
+        return buf.toByteArray();
+    }
+
+    /**
+     * The stream of record {@code i} of {@link Record}: a number, a terminated string,
+     * the {@code int} of the nested structure, two array elements and one map pair.
+     */
+    private static byte[] record(int i) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(i);
+        out.write(("name" + i).getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        out.writeInt(i);
+        out.writeInt(i);
+        out.writeInt(i + 1);
+        out.write(("key" + i).getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        out.writeInt(i);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a class switch: the tag of the base class, the selector, the own field of the inheritor. */
+    private static byte[] switchRecord(int tag, int own) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(tag);
+        out.writeInt(0);
+        out.writeInt(own);
+        return buf.toByteArray();
+    }
+
+    /** The stream of one sibling record: the inherited {@code int}. */
+    private static byte[] siblingRecord(int value) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        new DataOutputStream(buf).writeInt(value);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a {@link RacingRecord}: a terminated string and the {@code int} of the nested structure. */
+    private static byte[] racingRecord(String name, int x) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.write(name.getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        out.writeInt(x);
+        return buf.toByteArray();
+    }
+
+    /**
+     * A record with a counter and a sized list of nested leaves. Its pairs — and those of
+     * {@link Leaf} and {@link Inner} — belong to
+     * {@link #testThousandValuesOfOneFieldComputeTheSetterOnce} alone.
+     */
+    public static class ListRecord {
+        @FieldOrder(index = 1)
+        private int count;
+        @FieldOrder(index = 2)
+        @ContainerSize(fieldName = "count")
+        private List<Leaf> leaves = new ArrayList<>();
+
+        public int getCount() {
+            return count;
+        }
+
+        public void setCount(int count) {
+            this.count = count;
+        }
+
+        public List<Leaf> getLeaves() {
+            return leaves;
+        }
+
+        public void setLeaves(List<Leaf> leaves) {
+            this.leaves = leaves;
+        }
+    }
+
+    /**
+     * One leaf of the list: a nested structure field and an array field — the two kinds
+     * of field whose setter was looked up on every read before the cache.
+     */
+    public static class Leaf {
+        @FieldOrder(index = 1)
+        private Inner inner;
+        @FieldOrder(index = 2)
+        @ContainerSize(value = 2)
+        private int[] codes;
+
+        public Inner getInner() {
+            return inner;
+        }
+
+        public void setInner(Inner inner) {
+            this.inner = inner;
+        }
+
+        public int[] getCodes() {
+            return codes;
+        }
+
+        public void setCodes(int[] codes) {
+            this.codes = codes;
+        }
+    }
+
+    public static class Inner {
+        @FieldOrder(index = 1)
+        private int x;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+    }
+
+    /**
+     * A record with one field of every kind: a number, a {@code String}, a nested
+     * structure, an array and a {@code Map} the loader creates and installs. Its pairs —
+     * and the one of {@link Point} — belong to
+     * {@link #testThousandSeparateLoadTreesComputeTheSetterOnce} alone.
+     */
+    public static class Record {
+        @FieldOrder(index = 1)
+        private int number;
+        @FieldOrder(index = 2)
+        private String name;
+        @FieldOrder(index = 3)
+        private Point point;
+        @FieldOrder(index = 4)
+        @ContainerSize(value = 2)
+        private int[] codes;
+        @FieldOrder(index = 5)
+        @ContainerSize(value = 1)
+        private Map<String, Integer> pairs;
+
+        public int getNumber() {
+            return number;
+        }
+
+        public void setNumber(int number) {
+            this.number = number;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public Point getPoint() {
+            return point;
+        }
+
+        public void setPoint(Point point) {
+            this.point = point;
+        }
+
+        public int[] getCodes() {
+            return codes;
+        }
+
+        public void setCodes(int[] codes) {
+            this.codes = codes;
+        }
+
+        public Map<String, Integer> getPairs() {
+            return pairs;
+        }
+
+        public void setPairs(Map<String, Integer> pairs) {
+            this.pairs = pairs;
+        }
+    }
+
+    public static class Point {
+        @FieldOrder(index = 1)
+        private int x;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+    }
+
+    /** The base class of the switch test: its one field is read and then copied into the inheritor. */
+    public static class SwitchBase {
+        @FieldOrder(index = 1)
+        private int tag;
+
+        public int getTag() {
+            return tag;
+        }
+
+        public void setTag(int tag) {
+            this.tag = tag;
+        }
+    }
+
+    /** The root of the switch test: read, then switched to {@link SwitchChild}. */
+    public static class SwitchRoot extends SwitchBase implements HasSubclass<SwitchRoot> {
+        @FieldOrder(index = 2)
+        private int selector;
+
+        public int getSelector() {
+            return selector;
+        }
+
+        public void setSelector(int selector) {
+            this.selector = selector;
+        }
+
+        @Override
+        public Class<? extends SwitchRoot> getSubclass() {
+            return SwitchChild.class;
+        }
+
+        @Override
+        public Collection<Class<? extends SwitchRoot>> getSubclasses() {
+            return List.of(SwitchChild.class);
+        }
+    }
+
+    /** The inheritor of the switch test: it inherits the two copied fields and declares one of its own. */
+    public static class SwitchChild extends SwitchRoot {
+        @FieldOrder(index = 3)
+        private int own;
+
+        public int getOwn() {
+            return own;
+        }
+
+        public void setOwn(int own) {
+            this.own = own;
+        }
+    }
+
+    /** Declares the inherited field. Its own setter is not public, so only a sibling's setter is ever found. */
+    public static class SiblingBase {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+
+        protected void setValue(int value) {
+            this.value = value;
+        }
+    }
+
+    /** The first sibling: its own public setter for the inherited field. */
+    public static class SiblingLeft extends SiblingBase {
+        private String setterOwner = "";
+
+        @Override
+        public void setValue(int value) {
+            super.setValue(value);
+            setterOwner = "left";
+        }
+
+        public String getSetterOwner() {
+            return setterOwner;
+        }
+    }
+
+    /** The second sibling: another public setter for the same inherited field. */
+    public static class SiblingRight extends SiblingBase {
+        private String setterOwner = "";
+
+        @Override
+        public void setValue(int value) {
+            super.setValue(value);
+            setterOwner = "right";
+        }
+
+        public String getSetterOwner() {
+            return setterOwner;
+        }
+    }
+
+    /**
+     * The record of the concurrent test, as classes of their own: its race needs a cold
+     * cache for its pairs, which the loads of the other tests would have warmed.
+     */
+    public static class RacingRecord {
+        @FieldOrder(index = 1)
+        private String name;
+        @FieldOrder(index = 2)
+        private RacingPoint point;
+
+        public String getName() {
+            return name;
+        }
+
+        public void setName(String name) {
+            this.name = name;
+        }
+
+        public RacingPoint getPoint() {
+            return point;
+        }
+
+        public void setPoint(RacingPoint point) {
+            this.point = point;
+        }
+    }
+
+    public static class RacingPoint {
+        @FieldOrder(index = 1)
+        private int x;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+    }
+}

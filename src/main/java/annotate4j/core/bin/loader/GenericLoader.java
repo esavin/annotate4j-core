@@ -13,6 +13,7 @@ import annotate4j.core.bin.utils.ClassSwitcher;
 import annotate4j.core.bin.utils.ClassSwitcherImpl;
 import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.GenericTypeResolver;
+import annotate4j.core.bin.utils.MemberCache;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
 import java.io.ByteArrayOutputStream;
@@ -169,6 +170,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
         verifyPostfix(f);
         Method m;
         try {
+            // the seam of the tests of task B.1 of the loader performance plan: the
+            // uncached lookup is counted where it runs
+            MemberCache.countSetterLookup();
             m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
             m.invoke(instance, o);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
@@ -237,6 +241,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
             SetterKey setterKey = new SetterKey(instance.getClass(), f);
             Method m = methodsByField.get(setterKey);
             if (m == null) {
+                // the seam of the tests of task B.1 of the loader performance plan: the
+                // uncached lookup is counted where it runs
+                MemberCache.countSetterLookup();
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
                 methodsByField.put(setterKey, m);
             }
@@ -303,6 +310,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
             }
         }
         try {
+            // the seam of the tests of task B.1 of the loader performance plan: the
+            // uncached lookup is counted where it runs
+            MemberCache.countSetterLookup();
             Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
             m.invoke(instance, obj);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
@@ -1057,6 +1067,9 @@ public abstract class GenericLoader implements Loader, Cloneable {
             // installed through a setter, so a missing setter is reported before the
             // first pair is read, not after the stream is already consumed
             try {
+                // the seam of the tests of task B.1 of the loader performance plan: the
+                // uncached lookup is counted where it runs
+                MemberCache.countSetterLookup();
                 setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
             } catch (NoSuchMethodException e) {
                 throw new FieldReadException("The getter of container field " + f.getName()

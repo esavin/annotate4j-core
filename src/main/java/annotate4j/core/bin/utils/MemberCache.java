@@ -107,8 +107,26 @@ public final class MemberCache {
     static final LongAdder declaredFieldsExamined = new LongAdder();
     /** Of the examined declared fields, the ones that carry no {@link FieldOrder}. */
     static final LongAdder unorderedFieldsExamined = new LongAdder();
+    /**
+     * Setters of ordered fields resolved by reflection (loader performance plan, task
+     * B.1). The seam of the tests of the task: while there is no cache it counts the
+     * lookups of the loader — one per lookup, through {@link #countSetterLookup()}; the
+     * cache of the task counts its computations instead, one per (runtime class, field)
+     * pair.
+     */
+    static final LongAdder settersComputed = new LongAdder();
 
     private MemberCache() {
+    }
+
+    /**
+     * Counts one setter lookup of the uncached loader: the seam of the tests of task
+     * B.1 of the loader performance plan. The counter is package-private and the lookup
+     * runs in the loader package, so this is its one way in; the cache of the task
+     * counts inside the cache and this method goes.
+     */
+    public static void countSetterLookup() {
+        settersComputed.increment();
     }
 
     /**
@@ -304,12 +322,13 @@ public final class MemberCache {
     }
 
     /**
-     * Sets the three counters back to zero. For tests and audits only: nothing in the
+     * Sets the four counters back to zero. For tests and audits only: nothing in the
      * library calls it.
      */
     static void resetCounters() {
         fieldsComputed.reset();
         declaredFieldsExamined.reset();
         unorderedFieldsExamined.reset();
+        settersComputed.reset();
     }
 }

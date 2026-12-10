@@ -44,6 +44,9 @@ public class CastHelperImpl implements CastHelper {
         for (int i = 0; i < fields.length; i++) {
             try {
                 Method parentGetter = ReflectionHelper.getGetter(parent.getClass(), fields[i].getName());
+                // the seam of the tests of task B.1 of the loader performance plan: the
+                // uncached lookup is counted where it runs
+                MemberCache.settersComputed.increment();
                 Method childSetter = ReflectionHelper.getSetter(inheritor.getClass(), fields[i].getName(), fields[i].getType());
                 Object obj = parentGetter.invoke(parent);
                 childSetter.invoke(inheritor, obj);

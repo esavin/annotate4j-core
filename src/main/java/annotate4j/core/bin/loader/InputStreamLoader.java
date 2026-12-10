@@ -56,6 +56,9 @@ public class InputStreamLoader extends GenericLoader {
         SetterKey setterKey = new SetterKey(instance.getClass(), f);
         Method m = methodsByField.get(setterKey);
         if (m == null) {
+            // the seam of the tests of task B.1 of the loader performance plan: the
+            // uncached lookup is counted where it runs
+            MemberCache.countSetterLookup();
             try {
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
                 methodsByField.put(setterKey, m);
