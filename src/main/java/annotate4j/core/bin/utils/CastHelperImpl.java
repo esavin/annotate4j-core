@@ -23,6 +23,13 @@ public class CastHelperImpl implements CastHelper {
      * {@code parent}'s class, so a field of an upper superclass level would be
      * silently lost if it were not copied here.
      *
+     * <p>The setter of the inheritor a value is copied through comes from the cache
+     * of {@link MemberCache#setter(Class, Field)}: it is looked up by reflection once
+     * per (inheritor class, field) pair, for the life of the class. A field the
+     * inheritor has no setter for fails the copy every time with the same
+     * {@code CastException}, caused by the {@code NoSuchMethodException} of the
+     * reflective lookup.
+     *
      * @param parent    parent object
      * @param inheritor inherit object
      * @return inheritor type instance
@@ -44,10 +51,12 @@ public class CastHelperImpl implements CastHelper {
         for (int i = 0; i < fields.length; i++) {
             try {
                 Method parentGetter = ReflectionHelper.getGetter(parent.getClass(), fields[i].getName());
-                // the seam of the tests of task B.1 of the loader performance plan: the
-                // uncached lookup is counted where it runs
-                MemberCache.settersComputed.increment();
-                Method childSetter = ReflectionHelper.getSetter(inheritor.getClass(), fields[i].getName(), fields[i].getType());
+                Method childSetter = MemberCache.setter(inheritor.getClass(), fields[i]);
+                if (childSetter == null) {
+                    // a cached miss: the cache answers null only when this lookup throws,
+                    // so the NoSuchMethodException of the JDK itself reaches the catch
+                    childSetter = ReflectionHelper.getSetter(inheritor.getClass(), fields[i].getName(), fields[i].getType());
+                }
                 Object obj = parentGetter.invoke(parent);
                 childSetter.invoke(inheritor, obj);
             } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {

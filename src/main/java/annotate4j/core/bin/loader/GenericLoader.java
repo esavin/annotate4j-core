@@ -131,16 +131,6 @@ public abstract class GenericLoader implements Loader, Cloneable {
     boolean isNeedInjection = false;
     ClassSwitcher cs = new ClassSwitcherImpl();
     /**
-     * Key of the setter cache (issue 11): the resolved setter depends not only on the
-     * {@code Field} but also on the runtime class of the instance being populated — sibling
-     * subclasses may each declare their own setter for a field inherited from a common
-     * parent, and a setter Method resolved for one sibling is not invocable on an instance
-     * of the other. Because the cache map is shared by every clone of one load tree, the
-     * runtime class must be part of the key.
-     */
-    record SetterKey(Class<?> targetType, Field field) {}
-    protected final Map<SetterKey, Method> methodsByField = new HashMap<>();
-    /**
      * Key of the warned-injection set (plan task 5.2): the missing-setter injection WARNING
      * of issue 13 is logged once per (field name, target class) pair per load tree instead
      * of once per injected instance — the class, not the instance, decides whether a setter
@@ -170,16 +160,41 @@ public abstract class GenericLoader implements Loader, Cloneable {
         verifyPostfix(f);
         Method m;
         try {
-            // the seam of the tests of task B.1 of the loader performance plan: the
-            // uncached lookup is counted where it runs
-            MemberCache.countSetterLookup();
-            m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+            m = setterOf(f);
             m.invoke(instance, o);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
             throw new FieldReadException("Can not call setter for " + instance.getClass().getName() +
                     " class, field " + f.getName(), e);
         }
         return true;
+    }
+
+    /**
+     * The setter of the field on the runtime class of the instance, for the reads that can
+     * not do without one: the value of a {@code String} field, of an array field, of a
+     * nested structure field, and the container the loader creates. The setter comes from
+     * the cache of {@link MemberCache#setter(Class, Field)}, resolved once per (runtime
+     * class, field) pair, where before every single read looked it up.
+     *
+     * <p>A missing setter must fail the read exactly as the lookup of every single read did
+     * before the cache: the {@code FieldReadException} of the read gets the genuine
+     * {@code NoSuchMethodException} of the JDK as its cause, not an exception built from
+     * the cached answer. The cache answers {@code null} only when the reflective lookup
+     * throws, so on a cached miss the lookup runs once more and its exception reaches the
+     * {@code catch} of the read.
+     *
+     * @param f the field whose value was read
+     * @return the setter of the field on the runtime class of the instance
+     * @throws NoSuchMethodException the exception of the reflective lookup, when the
+     *         runtime class has no setter for the field
+     */
+    private Method setterOf(Field f) throws NoSuchMethodException {
+        Method setter = MemberCache.setter(instance.getClass(), f);
+        if (setter == null) {
+            // a cached miss: the lookup throws the NoSuchMethodException of the JDK
+            setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+        }
+        return setter;
     }
 
     boolean readContainer(Field f) throws IOException, FieldReadException {
@@ -236,17 +251,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
         verifyPostfix(f);
 
         try {
-            // the key includes the runtime class (issue 11): sibling subclasses may declare
-            // their own setters for a field inherited from a common parent
-            SetterKey setterKey = new SetterKey(instance.getClass(), f);
-            Method m = methodsByField.get(setterKey);
-            if (m == null) {
-                // the seam of the tests of task B.1 of the loader performance plan: the
-                // uncached lookup is counted where it runs
-                MemberCache.countSetterLookup();
-                m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                methodsByField.put(setterKey, m);
-            }
+            Method m = setterOf(f);
             m.invoke(instance, result);
             return true;
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
@@ -310,10 +315,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             }
         }
         try {
-            // the seam of the tests of task B.1 of the loader performance plan: the
-            // uncached lookup is counted where it runs
-            MemberCache.countSetterLookup();
-            Method m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+            Method m = setterOf(f);
             m.invoke(instance, obj);
         } catch (NoSuchMethodException | IllegalAccessException | InvocationTargetException e) {
             throw new FieldReadException("Can not receive setter for " + instance.getClass().getName() +
@@ -1067,10 +1069,7 @@ public abstract class GenericLoader implements Loader, Cloneable {
             // installed through a setter, so a missing setter is reported before the
             // first pair is read, not after the stream is already consumed
             try {
-                // the seam of the tests of task B.1 of the loader performance plan: the
-                // uncached lookup is counted where it runs
-                MemberCache.countSetterLookup();
-                setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+                setter = setterOf(f);
             } catch (NoSuchMethodException e) {
                 throw new FieldReadException("The getter of container field " + f.getName()
                         + " in class " + instance.getClass().getName() + " returned null and the"
@@ -1434,13 +1433,12 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * <li>{@code in} — all loaders of one load tree read from the same stream and must see
      * one stream position;</li>
      * <li>{@code cs} — the same ClassSwitcher context applies to the whole tree;</li>
-     * <li>{@code methodsByField} / {@code skipBytesForField} — the per-instance caches of
-     * issue 08 are shared across the load tree: all clones belong to one single-threaded
-     * load, and sharing lets nested structures and container elements reuse setter and
-     * annotation lookups resolved by sibling loaders. Sharing is safe for the setter cache
-     * because its key ({@link SetterKey}) includes the runtime class of the instance, so a
-     * setter resolved for one sibling subclass is never handed to another sibling reading
-     * the same inherited {@code Field} (issue 11);</li>
+     * <li>{@code skipBytesForField} — the per-instance cache of issue 08 is shared across
+     * the load tree: all clones belong to one single-threaded load, and sharing lets
+     * nested structures and container elements reuse the annotation lookups resolved by
+     * sibling loaders. The setters of the fields need no cache of the load tree any
+     * longer: they come from {@link MemberCache}, keyed by the runtime class and the
+     * field, for the life of the class (loader performance plan, task B.1);</li>
      * <li>{@code nestingDepth} / {@code readByteCount} — the nesting-depth guard of issue
      * 02 and the progress counter of issue 01 measure the whole load tree, so every clone
      * shares the same counter arrays;</li>

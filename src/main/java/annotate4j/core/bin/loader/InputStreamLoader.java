@@ -50,18 +50,17 @@ public class InputStreamLoader extends GenericLoader {
 
     private void readField(Field f) throws FieldReadException {
         Class fieldType = f.getType();
-        // the key includes the runtime class (issue 11): sibling subclasses may declare
-        // their own setters for a field inherited from a common parent, and the cache map
-        // is shared by every clone of the load tree
-        SetterKey setterKey = new SetterKey(instance.getClass(), f);
-        Method m = methodsByField.get(setterKey);
-        if (m == null) {
-            // the seam of the tests of task B.1 of the loader performance plan: the
-            // uncached lookup is counted where it runs
-            MemberCache.countSetterLookup();
+        // the setter comes from the cache of MemberCache, resolved once per (runtime
+        // class, field) pair — the runtime class is part of the key (issue 11): sibling
+        // subclasses may declare their own setters for a field inherited from a common
+        // parent
+        Method m = MemberCache.setter(instance.getClass(), f);
+        if (m == null && log.isLoggable(Level.FINE)) {
             try {
-                m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
-                methodsByField.put(setterKey, m);
+                // the cache answers "no setter" only when this lookup throws, so it is run
+                // again here — and only when the line below will be logged — for the
+                // NoSuchMethodException of the JDK itself to be reported
+                ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
             } catch (NoSuchMethodException e) {
                 // skip it: a missing setter is legal for a container that already holds
                 // data — the loader fills the existing List/Map in place and never calls

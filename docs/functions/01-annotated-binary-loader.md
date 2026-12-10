@@ -201,6 +201,9 @@ injects the values through the JavaBean setters.
   (`HasInheritor.java` is its deprecated predecessor, kept with default bridges)
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - resolves the inheritor class
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - copies read field values to the inheritor
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: the ordered field arrays and the setters of the fields
+- src/test/java/annotate4j/core/bin/utils/MemberCacheSetterCacheTest.java - TestNG test: the setter of a field is resolved once per (runtime class, field) pair — one load tree, a thousand load trees, a class switch, sibling subclasses, eight threads — and the lookup rejects a field that does not belong to the target class
+- src/test/java/annotate4j/core/tests/loader/SetterCacheMissingSetterTest.java - TestNG test: a missing setter fails every path (String, nested structure, array, Map, the field copy of a class switch) with the same message and the genuine `NoSuchMethodException` cause, and is logged at `FINE` once per field read while a pre-initialized container is filled in place
 - src/test/java/annotate4j/core/tests/loader/PreinitializedContainerContractTest.java - TestNG test: the pre-initialized container contract — in-place append without a setter, immutable containers rejected with a managed `FieldReadException`, a null getter without a setter fails fast, `dump(load(...))` coordination with the issue-06 size check (issue 28)
 
 - src/test/java/annotate4j/core/tests/loader/ClassSwitchInjectionPreservesStreamValuesTest.java - TestNG test: a class switch does not overwrite the values a structure read from the stream, neither a field named like an injected variable nor a root field read after its `@Inject` declaration
@@ -280,24 +283,23 @@ the same counter.
 
 `InputStreamLoader.readField(Field f)` dispatches in this order: `readNumber(...)` (`null` means
 the type is not numeric and falls through silently), `readContainer(f)` (array, `List`, `Map` or
-`String`), then `readClassInstance(f)`. The `Method` resolved for the field is cached in the
-per-instance `GenericLoader.methodsByField` map and
-`ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` is only called on a
-cache miss. The cache is an instance field (issue 08): the resolved setter depends on the runtime
-class of the instance, so a JVM-wide static cache could hand a subclass a setter resolved for a
-sibling subclass; per-instance caches also keep concurrent loads independent and let the cached
-keys be garbage-collected together with the loader. Self-clones created for nested
-structures share the cache maps of their creator, so all loaders of one load tree
-reuse the same resolved setters and a container of nested structures pays the lookup once per
-field. Because the map is shared across the whole clone tree, the cache key is the
-`GenericLoader.SetterKey` record — the runtime class of the instance plus the `Field` (issue 11):
-sibling subclasses may each declare their own setter for a field inherited from a common parent,
-and a setter resolved for one sibling must never be handed to the other sibling reading the same
-`Field`. A missing setter is tolerated at that point — the `NoSuchMethodException` is caught in
-`readField` and logged at `FINE` (issue 12) — because a container field whose getter returns an
-already initialized `List`/`Map` never needs one; a field whose type is not settable fails later
-with `FieldReadException("Can not invoke setter for field " + f.getName() + ": method not found")`
-instead of at lookup time; a public JavaBean setter is still mandatory for the value to be stored.
+`String`), then `readClassInstance(f)`. The `Method` resolved for the field comes from
+`MemberCache.setter(instance.getClass(), f)`: the setter is looked up by reflection against the
+runtime class of the instance once per (runtime class, `Field`) pair and reused by every
+further read — in the same load tree, in a later load, from any thread — for the life of the
+class (loader performance plan, stage B). The runtime class is part of the key (issue 11):
+sibling subclasses may each declare their own setter for a field inherited from a common
+parent, and a setter resolved for one sibling must never be handed to the other sibling reading
+the same `Field`; the per-instance setter map of issue 08 is therefore gone (the
+[Binary Loading Architecture](../design/01-binary-loading-architecture.md) describes the cache
+and how it avoids the defects that once ruled a shared cache out). A missing setter is
+tolerated at that point — it is logged at `FINE` (issue 12) — because a container field whose
+getter returns an already initialized `List`/`Map` never needs one; a field whose type is not
+settable fails later with `FieldReadException("Can not invoke setter for field " + f.getName()
++ ": method not found")` instead of at lookup time; a public JavaBean setter is still
+mandatory for the value to be stored. Every path that needs the setter keeps failing with the
+same `FieldReadException` message and the same `NoSuchMethodException` cause as without the
+cache.
 In `GenericLoader.readContainer` `java.util.List`, arrays, `String.class` and `java.util.Map` are
 recognised; `readList` takes the element type from the field's generic parameter and
 `readMap(Field f)` takes both the key and the value type, all resolved through the shared
@@ -308,9 +310,9 @@ with an unchecked `ClassCastException`.
 
 `GenericLoader.readMap(Field f)` mirrors `readList`: it obtains the existing map through
 `ReflectionHelper.getGetter(instance.getClass(), f.getName())`, otherwise creates a `new HashMap()`
-and, only in that case, stores it through a setter resolved as
-`ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType())` (the setter is
-looked up by the field's declared type). The setter is resolved before the read loop starts
+and, only in that case, stores it through the setter of the field — looked up by the field's
+declared type, once per runtime class and field (`MemberCache.setter`). The setter is resolved
+before the read loop starts
 (issue 28): when the getter returned `null` and there is no setter to install the new
 container, the load fails fast with a `FieldReadException` explaining the situation before
 any pair is read from the stream. The pairs are read with
@@ -544,5 +546,5 @@ The grammar-oriented annotations (`Terminal`, `NonterminalCount`, `EnumCount`,
 is the one used by `readString`.
 
 ---
-*Last updated: 2026-12-06*
+*Last updated: 2026-12-10*
 *Areas: annotate4j-core, annotate4j.core.bin.loader*

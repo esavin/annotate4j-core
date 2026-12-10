@@ -13,6 +13,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,6 +37,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * numbers relies on a cold cache for its pairs: the structure classes are declared in this
  * test class and requested by no other test, and the pairs of one such test are requested
  * by no other test method either, so the numbers hold in any test order.
+ *
+ * <p>{@link MemberCache#setter} is also called directly, for what the loader never asks:
+ * one and the same {@code Field} asked for two sibling classes, a missing setter, a field
+ * that does not belong to the target class and {@code null} arguments.
  *
  * @author Eugene Savin
  */
@@ -148,6 +154,100 @@ public class MemberCacheSetterCacheTest {
     }
 
     /**
+     * The same through the lookup itself: both siblings are asked for one and the same
+     * {@code Field} object — the ordered fields hand it to both — and each gets the
+     * public setter of its own class back, the same {@code Method} object on every call.
+     */
+    @Test
+    public void testTheRuntimeClassIsPartOfTheKeyOfTheLookup() throws Exception {
+        Field inherited = FieldsBuilder.buildFields(new KeyLeft(), null)[0];
+        Assert.assertEquals(inherited.getName(), "value", "precondition: the inherited field");
+        Assert.assertSame(inherited, FieldsBuilder.buildFields(new KeyRight(), null)[0],
+                "precondition: the ordered fields hand the same Field object to both siblings");
+
+        Method left = MemberCache.setter(KeyLeft.class, inherited);
+        Method right = MemberCache.setter(KeyRight.class, inherited);
+        Assert.assertNotSame(left, right, "each sibling class must get a setter of its own");
+        Assert.assertEquals(left.getDeclaringClass(), KeyLeft.class, "the setter of the first sibling");
+        Assert.assertEquals(right.getDeclaringClass(), KeyRight.class, "the setter of the second sibling");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 2L,
+                "one computation per sibling class for the one inherited field");
+
+        Assert.assertSame(left, MemberCache.setter(KeyLeft.class, inherited),
+                "every further call must return the cached Method of the pair");
+        Assert.assertSame(right, MemberCache.setter(KeyRight.class, inherited),
+                "every further call must return the cached Method of the pair");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 2L, "a warm pair is not computed again");
+    }
+
+    /**
+     * "No setter" is an answer of the cache like any other: {@code null} is returned
+     * from the first call on, at the price of one lookup for the pair.
+     */
+    @Test
+    public void testAMissingSetterIsAnsweredFromTheCache() throws Exception {
+        Field field = WithoutSetter.class.getDeclaredField("value");
+        for (int call = 1; call <= 3; call++) {
+            Assert.assertNull(MemberCache.setter(WithoutSetter.class, field),
+                    "call " + call + ": the class has no setter for the field");
+        }
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 1L,
+                "the missing setter must be looked up once and answered from the cache afterwards");
+    }
+
+    /**
+     * A field that does not belong to the target class is rejected before anything is
+     * touched. This is the first rule of the setter cache: the entry of a field lives in
+     * the map of the target class, and stored in the map of a class that never dies —
+     * {@code String}, a primitive — a foreign field would keep its declaring class, and
+     * that class's class loader, alive forever. On the paths of the library the field
+     * always comes from the ordered fields of the very instance, so the check never fires
+     * there; it is asked for directly here.
+     */
+    @Test
+    public void testForeignFieldIsRejectedBeforeTheCache() throws Exception {
+        Field name = Record.class.getDeclaredField("name");
+        Assert.assertEquals(foreignFieldMessage(String.class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of java.lang.String",
+                "a field of an unrelated class asked for String");
+        Assert.assertEquals(foreignFieldMessage(Point.class, Record.class.getDeclaredField("point")),
+                "declaring class " + Record.class.getName() + " of field 'point' is not an ancestor of "
+                        + Point.class.getName(),
+                "a field of a class that is no ancestor of the target");
+        Assert.assertEquals(foreignFieldMessage(SwitchBase.class, SwitchRoot.class.getDeclaredField("selector")),
+                "declaring class " + SwitchRoot.class.getName() + " of field 'selector' is not an ancestor of "
+                        + SwitchBase.class.getName(),
+                "a field declared by a subclass of the target");
+        Assert.assertEquals(foreignFieldMessage(int.class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of int",
+                "a primitive as the target");
+        Assert.assertEquals(foreignFieldMessage(String[].class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of "
+                        + "[Ljava.lang.String;",
+                "an array class as the target");
+        assertNoCounters();
+    }
+
+    @Test
+    public void testNullArgumentsAreRejected() throws Exception {
+        try {
+            MemberCache.setter(null, Record.class.getDeclaredField("name"));
+            Assert.fail("a null target must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("target"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        try {
+            MemberCache.setter(Record.class, null);
+            Assert.fail("a null field must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertTrue(e.getMessage().contains("field"),
+                    "the message must name the null argument, was: " + e.getMessage());
+        }
+        assertNoCounters();
+    }
+
+    /**
      * Several threads load the same structure at the same time on a cold cache: no load
      * fails, every loaded record equals the record of a sequential load, and the setter
      * of every pair is computed once, however many threads ask for a pair at once.
@@ -227,6 +327,27 @@ public class MemberCacheSetterCacheTest {
         Assert.assertEquals(child.getTag(), tag, "the field of the base class, read before the switch and copied");
         Assert.assertEquals(child.getSelector(), 0, "the field of the root class, read before the switch and copied");
         Assert.assertEquals(child.getOwn(), own, "the own field of the inheritor, read after the switch");
+    }
+
+    private static void assertNoCounters() {
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L, "no setter may be computed");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 0L, "no field array may be computed");
+        Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 0L, "no declared field may be examined");
+        Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "no field without @FieldOrder may be seen");
+    }
+
+    /**
+     * The message of the rejection of a field that does not belong to the target; fails
+     * when the call is answered instead of rejected.
+     */
+    private static String foreignFieldMessage(Class<?> target, Field field) {
+        try {
+            MemberCache.setter(target, field);
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("the field " + field.getName() + " of " + field.getDeclaringClass().getName()
+                + " does not belong to " + target.getName() + ": the lookup must reject it before anything is touched");
     }
 
     @SuppressWarnings("unchecked")
@@ -574,6 +695,46 @@ public class MemberCacheSetterCacheTest {
 
         public void setX(int x) {
             this.x = x;
+        }
+    }
+
+    /** Declares the field the two key siblings inherit. Its own setter is not public. */
+    public static class KeyBase {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+
+        protected void setValue(int value) {
+            this.value = value;
+        }
+    }
+
+    /** The first class of the key test: its own public setter for the inherited field. */
+    public static class KeyLeft extends KeyBase {
+        @Override
+        public void setValue(int value) {
+            super.setValue(value);
+        }
+    }
+
+    /** The second class of the key test: another public setter for the same inherited field. */
+    public static class KeyRight extends KeyBase {
+        @Override
+        public void setValue(int value) {
+            super.setValue(value);
+        }
+    }
+
+    /** A class without a setter for its only ordered field. */
+    public static class WithoutSetter {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
         }
     }
 }

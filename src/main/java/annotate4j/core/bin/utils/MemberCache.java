@@ -3,33 +3,51 @@ package annotate4j.core.bin.utils;
 import annotate4j.core.bin.annotation.FieldOrder;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * The cache of the ordered fields of a structure class (loader performance plan): the
- * ordered field array of an (instance class, parent class) pair is computed once and reused
- * by every further call. This class is the home of the reflection caches of the plan; at
- * stage A it holds the ordered field arrays.
+ * The reflection caches of the loader (loader performance plan): a result that depends on
+ * classes alone — the ordered field array of a class pair, the setter of a field — is
+ * resolved once and reused by every further call, for the life of the classes. One policy
+ * serves every cache: the key is a {@link Class} object, the entries live in a
+ * {@link ClassValue} and die together with the class, an entry is created only by
+ * {@link ConcurrentHashMap#computeIfAbsent}, a stored value is never modified, a failure
+ * records no entry — and no lookup of this class pins a class or its classloader.
  *
- * <p><b>What is cached.</b> The array of the {@link Field}s that carry {@link FieldOrder},
- * ordered by index, of one instance class and its superclasses below one parent class —
- * the array {@code FieldsBuilder.buildFields(Object, Object)} hands to the loader and the
- * dumper. It is computed once per (instance class, parent class) pair and reused by every
+ * <p><b>The ordered fields of a structure class.</b> The array of the {@link Field}s
+ * that carry {@link FieldOrder}, ordered by index, of one instance class and its
+ * superclasses below one parent class — the array
+ * {@code FieldsBuilder.buildFields(Object, Object)} hands to the loader and the dumper.
+ * It is computed once per (instance class, parent class) pair and reused by every
  * further call: a load asks for it once per nested object (about a thousand times per
  * class file of a non-trivial format), so without the cache the same class hierarchy is
  * walked and the same declared fields are examined over and over again.
  *
- * <p><b>For how long.</b> For the life of the class — and no call of {@link #orderedFields}
- * pins a class or its classloader. The entries live in a {@link ClassValue}: one map per
- * instance class, keyed by the parent class. An entry dies together with its class, and
- * it lives in the map of a class and refers only to classes that the class itself
- * extends or implements, {@link Object} included — its key and the classes that declare
- * its fields — so it keeps nothing alive that the class does not keep alive anyway.
- * Three rules of the cache make that true, one for each way a parent class could reach
+ * <p><b>The setter of a field.</b> The public method the loader invokes to store the
+ * value of a field: named after the field ({@code setX}), with one parameter of the type
+ * of the field, resolved against the runtime class of the instance. It is looked up once
+ * per (runtime class, field) pair and reused by every further read — the next value in
+ * the same load tree, a later load, another thread. Without the cache the lookup ran on
+ * every read of an array field and of a nested structure field and once per load tree
+ * for every other field. The runtime class is part of the key (issue 11): sibling
+ * subclasses may declare their own setter for a field inherited from a common parent.
+ * The cache returns the {@link Method}; it never invokes it — the access check of
+ * {@code Method.invoke} is made against the caller, so the invocation stays in the class
+ * that makes it today.
+ *
+ * <p><b>For how long, and what keeps no class alive.</b> For the life of the class. The
+ * entries of the ordered fields live in a {@link ClassValue}: one map per instance
+ * class, keyed by the parent class. An entry dies together with its class, and it lives
+ * in the map of a class and refers only to classes that the class itself extends or
+ * implements, {@link Object} included — its key and the classes that declare its fields —
+ * so it keeps nothing alive that the class does not keep alive anyway.
+ * Three rules of that cache make that true, one for each way a parent class could reach
  * a class that does not extend or implement it:
  * <ul>
  * <li><b>The parent class is checked before anything is touched.</b> A class that is no
@@ -50,12 +68,29 @@ import java.util.concurrent.atomic.LongAdder;
  * classloader when younger — by every class of the chain above the one that implements
  * it.</li>
  * </ul>
+ * The setter cache keeps the same guarantee by two rules of its own, one for each class
+ * an entry refers to:
+ * <ul>
+ * <li><b>A field belongs to the class it is asked for.</b> {@link #setter} rejects a
+ * {@link Field} whose declaring class is neither a superclass nor an interface of the
+ * target class, before anything is touched. On every path of the library the field comes
+ * from the ordered fields of the very instance, so the check never fires there. It keeps
+ * a foreign field out of the map of a class that never dies — {@code String},
+ * {@code Object}, a primitive — where it would keep the class that declares it, and that
+ * class's classloader, alive forever.</li>
+ * <li><b>A method belongs to the same hierarchy as its field.</b> The setter is declared
+ * by the target class or by one of its ancestors, like the field, and takes the type of
+ * the field as its parameter; the ordered fields of the same class hold that type as
+ * well. Its remaining types — the return type and the declared exceptions — are those of
+ * the declaration itself, resolved through the classloader of the declaring class like
+ * every type a class names.</li>
+ * </ul>
  *
- * <p><b>Thread safety.</b> The cache may be used from any number of threads at once. An
- * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a pair that gets
- * an entry is computed once however many threads ask for the pair at the same time, and
- * a cached array is never modified after it is stored. A computation that fails stores no
- * entry (see "Failures are not cached" below), so a failing pair is computed again on
+ * <p><b>Thread safety.</b> The caches may be used from any number of threads at once. An
+ * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a key that gets
+ * an entry is computed once however many threads ask for it at the same time, and a
+ * cached value is never modified after it is stored. A computation that fails stores no
+ * entry (see "Failures are not cached" below), so a failing key is computed again on
  * every call for it, by every thread that asks for it.
  *
  * <p><b>Recursion inside {@code computeIfAbsent}.</b> The entry of a class takes the
@@ -67,7 +102,11 @@ import java.util.concurrent.atomic.LongAdder;
  * not block each other for good. One part of a chain gets no entries of its own: the
  * superclasses that do not implement an interface asked as the parent class (the third
  * rule of "For how long" above). They are computed inside the entry of the class below,
- * touching no map, every time that entry is computed.
+ * touching no map, every time that entry is computed. The compute function of the setter
+ * cache asks for no field list and calls no other lookup of this class: the ordered
+ * fields are entered by nested {@code computeIfAbsent} calls from a subclass to its
+ * superclass, and a lookup of a subclass from inside the setter cache — while another
+ * thread holds a bin of a superclass — would lock in the reversed order.
  *
  * <p><b>Failures are not cached.</b> A computation that fails — two fields sharing a
  * {@link FieldOrder} index throw an {@link IllegalStateException} — records nothing for
@@ -76,8 +115,9 @@ import java.util.concurrent.atomic.LongAdder;
  * exactly as without the cache. The entries the walk stored before it reached the failing
  * class — those of its superclasses — stay; they are valid on their own.
  *
- * <p><b>The caller may modify the returned array.</b> Every call returns a fresh copy of
- * the cached array; the copy is the caller's own, the cached one stays untouched.
+ * <p><b>The caller may modify the returned array.</b> Every call of
+ * {@link #orderedFields} returns a fresh copy of the
+ * cached array; the copy is the caller's own, the cached one stays untouched.
  *
  * @author Eugene Savin
  */
@@ -97,6 +137,20 @@ public final class MemberCache {
             };
 
     /**
+     * The setter of every field of one runtime class, by {@link Field}: one map per
+     * runtime class ({@link ClassValue}), one entry per field. An entry is created only
+     * by {@code computeIfAbsent}. An {@link Optional} is the value because "this class
+     * has no setter for the field" is an answer in its own right, cached like any other.
+     */
+    private static final ClassValue<ConcurrentHashMap<Field, Optional<Method>>> SETTERS =
+            new ClassValue<>() {
+                @Override
+                protected ConcurrentHashMap<Field, Optional<Method>> computeValue(Class<?> target) {
+                    return new ConcurrentHashMap<>();
+                }
+            };
+
+    /**
      * Ordered field arrays computed and stored: one increment per computation that stores
      * an entry, so also the number of distinct class pairs the cache holds. A computation
      * that throws is not counted, nor is the part of a chain that gets no entry (the
@@ -108,11 +162,9 @@ public final class MemberCache {
     /** Of the examined declared fields, the ones that carry no {@link FieldOrder}. */
     static final LongAdder unorderedFieldsExamined = new LongAdder();
     /**
-     * Setters of ordered fields resolved by reflection (loader performance plan, task
-     * B.1). The seam of the tests of the task: while there is no cache it counts the
-     * lookups of the loader — one per lookup, through {@link #countSetterLookup()}; the
-     * cache of the task counts its computations instead, one per (runtime class, field)
-     * pair.
+     * Field setters computed: one increment per computation of {@link #setter}, for a
+     * setter and for a missing setter alike — a class without the setter is an answer
+     * that is cached like any other. A computation that throws is not counted.
      */
     static final LongAdder settersComputed = new LongAdder();
 
@@ -120,13 +172,70 @@ public final class MemberCache {
     }
 
     /**
-     * Counts one setter lookup of the uncached loader: the seam of the tests of task
-     * B.1 of the loader performance plan. The counter is package-private and the lookup
-     * runs in the loader package, so this is its one way in; the cache of the task
-     * counts inside the cache and this method goes.
+     * Returns the setter of {@code field} on {@code target}: the public method named after
+     * the field — {@code "set"} and the field's name with its first letter in upper case,
+     * {@code ReflectionHelper.getSetterName(field.getName())} — with one parameter of the
+     * type of the field; {@code null} when {@code target} has no such method.
+     *
+     * <p>The setter is resolved against {@code target}, the runtime class of the instance,
+     * not against the class that declares the field: sibling subclasses may each declare
+     * their own setter for a field inherited from a common parent, and the setter of one
+     * is not invocable on an instance of the other (issue 11). It is looked up with
+     * {@link Class#getMethod} once per (target class, field) pair —
+     * {@code FieldsBuilder.buildFields(Object, Object)} answers the same {@code Field}
+     * objects for the same class pair — and every further call for the pair returns the
+     * same {@link Method}. The cache returns the method, it does not invoke it.
+     *
+     * <p>A missing setter is a cached answer: {@code null} is returned from the second
+     * call on without a lookup. A caller for which the missing setter is a failure and
+     * not a plain result repeats the reflective lookup itself on that path, so that the
+     * exception of the JDK — and not one built from the cached answer — reports it.
+     *
+     * <p><b>The field must belong to the target.</b> {@code field.getDeclaringClass()}
+     * must be {@code target} itself or a superclass or an interface of it; any other field
+     * is rejected before anything is touched, with an {@link IllegalArgumentException}.
+     * Such a call is not a path of the library. Nothing is stored then: not even the map
+     * of the target class is created, no lookup runs, no counter moves.
+     *
+     * @param target the runtime class of the instance the setter is invoked on
+     * @param field  a field declared by {@code target} or by one of its ancestors
+     * @return the public setter of the field on {@code target}, or {@code null} when there
+     *         is none
+     * @throws NullPointerException if {@code target} or {@code field} is {@code null}
+     * @throws IllegalArgumentException if the declaring class of {@code field} is neither
+     *         {@code target} nor a superclass or an interface of it; nothing is touched
+     *         then
      */
-    public static void countSetterLookup() {
+    public static Method setter(Class<?> target, Field field) {
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(field, "field must not be null");
+        // the first rule of the setter cache ("For how long" in the class comment),
+        // before anything is touched
+        Class<?> declaringClass = field.getDeclaringClass();
+        if (!declaringClass.isAssignableFrom(target)) {
+            throw new IllegalArgumentException("declaring class " + declaringClass.getName()
+                    + " of field '" + field.getName() + "' is not an ancestor of " + target.getName());
+        }
+        return SETTERS.get(target)
+                .computeIfAbsent(field, key -> computeSetter(target, key))
+                .orElse(null);
+    }
+
+    /**
+     * Computes the entry of one (runtime class, field) pair — the lookup the loader ran
+     * on every read before the cache, unchanged — and counts it: one increment of
+     * {@link #settersComputed}, for a setter and for a missing setter alike. Runs at most
+     * once per pair.
+     */
+    private static Optional<Method> computeSetter(Class<?> target, Field field) {
+        Optional<Method> setter;
+        try {
+            setter = Optional.of(target.getMethod(ReflectionHelper.getSetterName(field.getName()), field.getType()));
+        } catch (NoSuchMethodException e) {
+            setter = Optional.empty();
+        }
         settersComputed.increment();
+        return setter;
     }
 
     /**

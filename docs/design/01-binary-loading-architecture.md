@@ -117,21 +117,22 @@ profile of a load. The method checks its arguments and answers the same-class ca
 everything else is delegated to `MemberCache.orderedFields(instanceClass, parentClass)`, which
 computes the array once per (instance class, parent class) pair (next component).
 
-### Ordered-field cache (`MemberCache`)
+### Reflection caches (`MemberCache`)
 **File:** src/main/java/annotate4j/core/bin/utils/MemberCache.java
-**Purpose:** compute the ordered field arrays once per (instance class, parent class) pair and
-reuse them for the life of the classes; the home of the reflection caches of the loader
-performance plan (stage A: the ordered field arrays).
+**Purpose:** resolve by reflection once what depends on classes alone and reuse it for the
+life of the classes; the home of the reflection caches of the loader performance plan
+(stage A: the ordered field arrays; stage B: the setters of the fields).
 **API / Interface:**
 ```java
 public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass)
+public static Method setter(Class<?> target, Field field)
 ```
-- **Storage.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per instance
-  class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
-  as its class and dies with it, and no call of `MemberCache.orderedFields` pins a class or
-  its class loader: an entry lives in the map of a class and refers only to classes that the
-  class itself extends or implements (`Object` included) — its key and the classes that
-  declare its fields. Three rules of the cache keep that true:
+**Ordered field arrays.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per
+instance class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
+as its class and dies with it, and no call of `MemberCache` pins a class or
+its class loader: an entry lives in the map of a class and refers only to classes that the
+class itself extends or implements (`Object` included) — its key and the classes that
+declare its fields. Three rules of the cache keep that true:
   1. **The parent class is checked at the two public entry points before anything is
      touched.** A class that is no ancestor at all is rejected with the exception
      `buildFields` has always thrown; no map, no entry and no computation exist for it.
@@ -148,33 +149,33 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
      parent class would be kept alive — with its class loader, when younger — by every
      class of the chain above the one that implements it.
 - **One entry per pair, computed once when the computation succeeds.** Every pair the check
-  lets through gets an entry, in the map of the asked class. An entry is created only by
-  `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
-  threads that meet the same pair at the same time get one computation, and each of them its
-  own copy of the array. A pair whose computation fails stores nothing and is computed again
-  on every call ("Failures are not cached" below).
+  lets through gets an entry, in the map of the asked class, whenever its computation
+  succeeds; a pair that fails (a duplicate `@FieldOrder` index) gets none. An entry is
+  created only by `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put"
+  sequence: several threads that meet the same pair at the same time get one computation,
+  and each of them its own copy of the array. A pair whose computation fails stores nothing
+  and is computed again on every call ("Failures are not cached" below).
 - **Superclass levels come from their own entries.** The entry of a class takes the ordered
   fields of a superclass from the entry of that superclass for the same parent class —
   `entry(superClass, parentClass)`, a private method of `MemberCache` that holds
-  `computeIfAbsent` and the copy and rejects nothing — its one test decides only whether
-  the result is stored — instead of walking
-  the class again. That holds wherever the superclass extends or implements the parent class
-  (rule 3 of "Storage"): a superclass above the one that implements an interface asked as the
-  parent class gets no entry — its part of the chain is computed for the entry of the class
-  below, inside that computation, touching no map. The walk ends at the parent class and at
-  `Object`. Every class has a map of its own and a class hierarchy has no cycles, so the
-  computation never re-enters the map it is running in (`computeIfAbsent` would reject that
-  with "Recursive update"). The union is examined with the inherited fields first and the
-  declared fields of the class after them, so the duplicate-index message is the same as
-  without the cache.
+  `computeIfAbsent` and the copy and rejects nothing; its one test decides only whether the
+  result is stored — instead of walking the class again. That holds wherever the superclass
+  extends or implements the parent class (rule 3 of "Ordered field arrays"): a superclass
+  above the one that implements an interface asked as the parent class gets no entry — its
+  part of the chain is computed for the entry of the class below, inside that computation,
+  touching no map. The walk ends at the parent class and at `Object`. Every class has a map
+  of its own and a class hierarchy has no cycles, so the computation never re-enters the map
+  it is running in (`computeIfAbsent` would reject that with "Recursive update"). The union
+  is examined with the inherited fields first and the declared fields of the class after
+  them, so the duplicate-index message is the same as without the cache.
 - **No exceptions on the hot path.** A field without `@FieldOrder` is a plain result of
   `Field.getAnnotation`, not a thrown and caught pair of exceptions.
 - **The caller may modify the returned array.** Every call returns a fresh copy of the cached
   array, which is never modified after it is stored. The `Field` objects are those of the
-  entry: the same class pair answers the same `Field` objects for the life of the class, while
-  an entry computed for another parent class may hold other `Field` objects for the same
-  declaration — the setter cache of stage B, keyed by `Field`, may rely on this and nothing
-  more.
+  entry: the same class pair answers the same `Field` objects for the life of the class,
+  while an entry computed for another parent class may hold other `Field` objects for the
+  same declaration. The setter cache relies on exactly this: a read hands it the `Field`
+  objects of one class pair, so a (runtime class, field) pair is met as the same key again.
 - **Failures are not cached.** A duplicate `@FieldOrder` index throws a newly built
   `IllegalStateException` on every call: a computation that throws records no entry for its
   own pair. The entries of the superclasses of the failing class that the walk stored before
@@ -189,11 +190,42 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
   is an ancestor without being on the superclass chain passes it and gets the whole chain,
   exactly as before the cache; a parent that fails it touches nothing.
 - **Counters.** The package-private static counters `fieldsComputed`,
-  `declaredFieldsExamined` and `unorderedFieldsExamined` (reset by `resetCounters()`) are read
-  by the tests and the audit of the plan; nothing in the library resets them. `fieldsComputed`
-  counts the computations that stored an entry — so also the distinct class pairs the cache
-  holds; a computation that throws is not counted, nor is the part of a chain that gets no
-  entry.
+  `declaredFieldsExamined`, `unorderedFieldsExamined` and `settersComputed` (reset by
+  `resetCounters()`) are read by the tests and the audit of the plan; nothing in the library
+  resets them. `fieldsComputed` counts the computations that stored an entry — so also the
+  distinct class pairs the cache holds; a computation that throws is not counted, nor is the
+  part of a chain that gets no entry. `settersComputed` counts the computations of the
+  setter cache, for a setter and for a missing setter alike.
+- **The setter of a field.** `setter(target, field)` returns the public method named after
+  the field (`setX`, built by `ReflectionHelper.getSetterName`) with one parameter of the
+  type of the field, resolved against `target` — the runtime class of the instance, not the
+  class that declares the field — or `null` when there is none. Before the cache this lookup
+  ran on every read of an array field, of a nested structure field and of a container the
+  loader creates, and once per load tree for every other field; now `readField`,
+  `readString`, `readClassInstance(Field)`, `readArray`, `readMap` and the field copy of
+  `CastHelperImpl.cast` only resolve through the cache, and the invocation stays in them.
+  Storage: a `ClassValue<ConcurrentHashMap<Field, Optional<Method>>>` — one map per runtime
+  class, one entry per `Field`, created only by `computeIfAbsent`.
+  - *The runtime class is part of the key* (issue 11): sibling subclasses may each declare
+    their own setter for a field inherited from a common parent, and the setter of one is
+    not invocable on an instance of the other.
+  - *A field belongs to the class it is asked for.* `setter` rejects a `Field` whose
+    declaring class is neither a superclass nor an interface of the target class before
+    anything is touched (`IllegalArgumentException`); on every path of the library the
+    field comes from the ordered fields of the very instance. An entry of a foreign field
+    in the map of a class that never dies would pin the class that declares it, and that
+    class's class loader.
+  - *A cached miss fails exactly as the lookup did.* "No setter" is a cached answer. Where
+    it is a failure (`readString`, `readClassInstance(Field)`, `readArray`, `readMap`, the
+    field copy of a class switch) the caller repeats the reflective lookup on that path,
+    so the genuine `NoSuchMethodException` of the JDK — not an exception built from the
+    cached answer — becomes the cause of the same `FieldReadException` or `CastException`.
+    Where it is tolerated (`readField` of a container that already holds data, issue 12)
+    the FINE line keeps its level, its text and its thrown exception; the lookup is
+    repeated only when the logger is enabled for `FINE`.
+  - *No nested lookup.* The compute function calls `Class.getMethod` and nothing else of
+    the library: it asks for no field list, so it can not lock the bin of a subclass
+    while another thread holds the bin of a superclass in the ordered-field cache.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -237,30 +269,26 @@ and implements `load()`: iterate `FieldsBuilder.buildFields(instance, parent)` �
 `Inject` / `InjectContainer` → `readField(f)` → then ask the `ClassSwitcher` whether the instance must be replaced
 by an inheritor.
 
-Setter lookups are memoised in a per-instance map declared on `GenericLoader`, keyed by the
-runtime class of the instance plus the `Field`:
-```java
-record SetterKey(Class<?> targetType, Field field) {}
-protected final Map<SetterKey, Method> methodsByField = new HashMap<>();
-```
-`InputStreamLoader.readField` and `GenericLoader.readString` consult that map first and call
-`ReflectionHelper.getSetter` only on a miss, so loading many records of the same structure re-uses
-the resolved `Method` instead of reflecting again. The map is deliberately not static
-(issue 08): the resolved setter depends on the runtime class of the instance
-(`instance.getClass()`), so a JVM-wide cache could return a
-setter resolved for a sibling subclass; per-instance caches also keep concurrent loads free of
-shared mutable state and let the cached keys (and their classes) be garbage-collected with the
-loader. The self-clones created for nested structures share both cache maps with their creator:
-all loaders of one load tree belong to a single load, so a container of many nested
-structures pays the setter lookup once per field instead of once per element. Because the map is
-shared across the whole clone tree, the runtime class is part of the key (issue 11): sibling
-subclasses may each declare their own setter for a field inherited from a common parent, and a
-setter resolved for one sibling is not invocable on an instance of the other — keying by the
-`Field` alone handed the first sibling's setter to the second and failed with a raw
-`IllegalArgumentException`.
+Setters are resolved once per (runtime class, `Field`) pair by `MemberCache.setter(Class, Field)`
+(the "Reflection caches" component above). `InputStreamLoader.readField` asks it for the field
+before the field is read, and the reads that store a value through a setter —
+`GenericLoader.readString`, `readClassInstance(Field)`, `readArray`, `readMap` when it created
+the container, and the field copy of `CastHelperImpl.cast` — ask it for the same pair and get
+the same `Method`; before the cache the first two looked the setter up once per load tree and
+the others on every single read.
+The per-instance setter map of issue 08 is gone; its two reasons to live in the instance are
+met by the cache. The resolved setter depends on the runtime class of the instance
+(`instance.getClass()`), and a cache shared by every load could hand a sibling subclass the
+setter resolved for another one — so the runtime class is part of the key of the cache. And a
+static `HashMap` mutated from `load()` was a thread-safety hazard that pinned every loaded
+`Field` forever — the cache is a `ClassValue` with a `ConcurrentHashMap` per class, written
+only by `computeIfAbsent`, whose entries die with their class. A missing setter is answered
+from the cache as well; the component above says how every path keeps failing — or staying
+silent — exactly as the reflective lookup did.
 
-Annotation metadata is memoised the same way for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
-keeps the resolved holder in a second per-instance map declared next to it:
+Annotation metadata is memoised in the loader instance for `SkipBytes`: `GenericLoader.getSkipBytes(Field f)`
+keeps the resolved holder in a per-instance map (issue 08 — the one lookup cache that still
+lives in the loader):
 ```java
 protected final Map<Field, SkipBytes> skipBytesForField = new HashMap<>();
 ```
@@ -540,8 +568,9 @@ copies every field that carries `FieldOrder` in the parent's whole hierarchy
 fields from the topmost superclass down, and the continuation load reads only the fields
 declared below the parent's class, so the upper superclass levels must be copied here,
 issue 08) from parent to inheritor through getter/setter
-pairs, throwing `ClassesNotInSameHierarchyException` if `parent.getClass().isInstance(inheritor)`
-is false. A field that can not be copied (no matching getter/setter pair, or an accessor that
+pairs — the setter of the inheritor comes from `MemberCache.setter`, resolved once per
+(inheritor class, field) pair — throwing `ClassesNotInSameHierarchyException` if
+`parent.getClass().isInstance(inheritor)` is false. A field that can not be copied (no matching getter/setter pair, or an accessor that
 fails) aborts the switch with `CastException` — a `FieldReadException` (issue 12) — instead of
 being printed to stderr and silently skipped.
 
@@ -634,26 +663,28 @@ defaults.
   of the loader: a subclass with overridden read methods (e.g. `EntrySizeSupportLoader` in
   annotate4j-classfile) stays in charge of nested structures instead of being silently replaced
   by a plain `InputStreamLoader` (issue 11). The clone deliberately shares the `DataInput`, the
-  `ClassSwitcher` and the two lookup caches with its creator — one stream
-  position, one switch context and one memoisation scope per load tree — while
+  `ClassSwitcher`, the `skipBytesForField` lookup cache and the `warnedInjections` set with
+  its creator — one stream position, one switch context and one memoisation scope per load
+  tree — while
   `injectedVariable` is copied (`new HashMap<>(injectedVariable)`, issue 13) so injections added
   by a child stay local to its subtree, and `parent` is
   reset to `null` (no parent — issue 14 replaced the `new Object()` marker with an explicit
   null, and `FieldsBuilder.buildFields` treats a null parent as "include the whole hierarchy")
   so the clone's field walk covers the whole hierarchy of the
   new instance (the caller re-sets it when a class switch must truncate the walk).
-- **Per-instance loader caches instead of static ones** — `methodsByField` and
-  `skipBytesForField` live exactly as long as one loader (one load tree). A static cache was a
-  thread-safety hazard (unsynchronised `HashMap` mutated from `load()`), pinned every loaded
-  `Field` — and through it the class and its classloader — forever, and could cross-contaminate
-  sibling subclasses because the key is the `Field` while the cached setter is resolved against
-  the instance's runtime class. Clones created for nested structures share the maps of their
-  creator, so the caches live exactly as long as one load tree; because of that sharing, the
-  setter-cache key is the `SetterKey` record (runtime class + `Field`), which keeps sibling
-  subclasses of one load tree from contaminating each other's entries (issue 11). This
-  decision is about the setter and annotation lookups of a load tree; the ordered field
-  arrays are cached apart from it, JVM-wide and keyed by `Class` (the decision "Ordered fields
-  cached by `Class`, for the life of the class" below).
+- **Annotation lookups of a load tree stay in the loader instance; members are cached by
+  `Class`** — `skipBytesForField` lives exactly as long as one loader (one load tree) and is
+  shared by the clones of the tree. The setter lookups that lived next to it in a per-instance
+  map (issue 08) moved to `MemberCache` (loader performance plan, stage B). A static cache was
+  once rejected for three defects: an unsynchronised `HashMap` mutated from `load()`, every
+  loaded `Field` — and through it the class and its classloader — pinned forever, and the
+  cross-contamination of sibling subclasses, because the key was the `Field` while the cached
+  setter was resolved against the instance's runtime class. The member cache meets all three.
+  It is a `ClassValue` with a `ConcurrentHashMap` per class, written only by
+  `computeIfAbsent`, whose entries die with their class; and the runtime class of the
+  instance is part of the key (issue 11), so a sibling subclass never gets the setter resolved
+  for another one. The ordered field arrays are cached the same way (the decision "Ordered
+  fields cached by `Class`, for the life of the class" below).
 - **Ordered fields cached by `Class`, for the life of the class** —
   `buildFields(Object, Object)` runs once per nested object of a load, so its result is computed
   once per (instance class, parent class) pair and kept in `MemberCache`: a `ClassValue` with
@@ -800,7 +831,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
 - src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
-- src/main/java/annotate4j/core/bin/utils/MemberCache.java - ordered field arrays cached per (instance class, parent class) pair, keyed by `Class`
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: ordered field arrays per (instance class, parent class) pair, field setters per (runtime class, field) pair
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup
