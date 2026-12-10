@@ -206,13 +206,14 @@ declare its fields. Three rules of the cache keep that true:
   and one answered without an entry alike; an ambiguous injection is not counted.
   `setterRequests` and `injectionSetterRequests` count the calls of the two lookups: one
   increment per call that passes its argument checks, whatever the answer — computed,
-  returned from the cache or answered without an entry. The two kinds of counters exist
-  because the counters of the computations can not see a caller that resolves a setter by
-  itself and never asks the cache — the pair is still computed once, by whoever asks for it
-  first —, while the counters of the requests can: every site of the loader asks the cache
-  for every value, so a warm load computes nothing and asks all the same, and the tests pin
-  that by lower bounds on the request counters. A call rejected before the cache (`null`
-  arguments, a field that does not belong to the target class) moves no counter.
+  returned from the cache, answered without an entry or thrown as an ambiguity. The two
+  kinds of counters exist because the counters of the computations can not see a caller that
+  resolves a setter by itself and never asks the cache — the pair is still computed once, by
+  whoever asks for it first —, while the counters of the requests can: every site of the
+  loader asks the cache for every value, so a warm load computes nothing and asks all the
+  same, and the tests pin that by lower bounds on the request counters. A call rejected
+  before the cache (`null` arguments, a field that does not belong to the target class)
+  moves no counter.
 - **The setter of a field.** `setter(target, field)` returns the public method named after
   the field (`setX`, built by `ReflectionHelper.getSetterName`) with one parameter of the
   type of the field, resolved against `target` — the runtime class of the instance, not the
