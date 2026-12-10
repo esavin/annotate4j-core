@@ -254,7 +254,8 @@ public final class MemberCache {
      * counter counts the asks: every site of the loader asks the cache for every
      * value, so a warm load computes nothing and asks all the same, and the tests pin
      * that with lower bounds on this counter. The increment is one uncontended
-     * {@link LongAdder} on the hot path: nothing is synchronized, nothing is allocated.
+     * {@link LongAdder} increment on the hot path: nothing is locked, nothing is
+     * allocated.
      */
     static final LongAdder setterRequests = new LongAdder();
     /**
