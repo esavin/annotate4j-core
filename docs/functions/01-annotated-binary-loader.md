@@ -140,15 +140,15 @@ injects the values through the JavaBean setters.
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation) — once per (target class, field name,
   value class) in `MemberCache.injectionSetter`, reused by every further injection, except
-  for a value class that may outlive the target class (a class of a younger or an unrelated
-  loader, a hidden class or an array of one), which is resolved on every injection because a
-  cache entry would keep it alive — and a
-  key with no matching setter on the
-  target class is skipped with a `WARNING` naming the field instead of failing the load
-  (issue 13); during a load the WARNING is logged once per field name and target class of
-  the load tree (plan task 5.2) — the first occurrence still logs, the repetitions for
-  further instances of the same class added no information; a `null` value in the map can
-  not be injected and is skipped the same way (its WARNING is not deduplicated). When several assignable setters remain and none is the most specific (their
+  for a value class that may outlive the target class, which is resolved on every injection
+  instead of being cached (which classes those are, and why, says the
+  [Binary Loading Architecture](../design/01-binary-loading-architecture.md)). A key with
+  no matching setter on the target class is skipped with a `WARNING` naming the field
+  instead of failing the load (issue 13); during a load the WARNING is logged once per field
+  name and target class of the load tree (plan task 5.2) — the first occurrence still logs,
+  the repetitions for further instances of the same class added no information; a `null`
+  value in the map can not be injected and is skipped the same way (its WARNING is not
+  deduplicated). When several assignable setters remain and none is the most specific (their
   parameter types are incomparable, e.g. `Serializable` vs `Comparable` for a `String`
   value), the injection fails with a `ResolveException` naming the field and listing the
   candidate signatures instead of invoking an arbitrary overload — the reflection order of
@@ -529,17 +529,16 @@ a `List<Inject>` that is then walked; each entry is looked up in `injectedVariab
 `InputStreamLoader.injectVariable(Object injectable, Map<String, Object> injectedVariable)`
 resolves the setter for each key by exact value type first, then by scanning the one-argument
 setters of that name for an assignable parameter type (boxed for primitives), preferring the most
-specific match. The resolution lives in
-`MemberCache.injectionSetter(Class, String, Class)`
+specific match. The resolution lives in `MemberCache.injectionSetter(Class, String, Class)`
 (src/main/java/annotate4j/core/bin/utils/MemberCache.java) and runs once per (target class,
 field name, value class): the answer is reused by every further injection of any load, a
 missing setter is a cached answer like any other, and an ambiguous one is resolved again and
-throws again on every call. A value class that may outlive the target class gets no cache
-entry, because the entry would keep the class alive, and is resolved on every injection
-instead: a class of a younger or an unrelated loader, a hidden class (JEP 371 — a weak one
-is kept alive by nothing but the references to it, although it reports the loader of the
-class that defined it) or an array of one. A key with no matching setter — a target class is not required to implement a
-setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
+throws again on every call. A value class that may outlive the target class is resolved on
+every injection instead of being cached; which classes those are, and why the cache keeps
+none of them, says the
+[Binary Loading Architecture](../design/01-binary-loading-architecture.md). A key with no
+matching setter — a target class is not required to implement a setter for every injected
+variable — is skipped with a `WARNING` logged by `InputStreamLoader`
 naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13). On the load path
 (`GenericLoader.readNestedClassInstance`) the WARNING is logged once per field name and target
 class per loader tree (plan task 5.2): `readNestedClassInstance` passes the warn-once set shared
@@ -547,12 +546,11 @@ by every clone of the tree to a package-private overload of `injectVariable`, an
 instance of a class without the setter logs — the repetitions added no information (a
 `jrt:/java.base` sweep logged about 1.7 million identical lines per load before). A direct call
 of the public two-argument `injectVariable` has no load tree to share that state with, so it
-warns once per pair per call. If several
-assignable candidates remain and none of them is the most specific (incomparable parameter
-types, e.g. `Serializable` and `Comparable` both accepting a `String` value),
-the lookup throws a `ResolveException` naming the field and listing the sorted
-candidate signatures instead of picking the first candidate reported by `Class.getMethods()`,
-whose order is not a contract (issue 27).
+warns once per pair per call. If several assignable candidates remain and none of them is the
+most specific (incomparable parameter types, e.g. `Serializable` and `Comparable` both
+accepting a `String` value), the lookup throws a `ResolveException` naming the field and
+listing the sorted candidate signatures instead of picking the first candidate reported by
+`Class.getMethods()`, whose order is not a contract (issue 27).
 
 Only field-level annotations are read: `AnnotationHelper.getAnnotationOrNull(Field, Class)`
 inspects the field itself, so annotating setters/getters has no effect.
