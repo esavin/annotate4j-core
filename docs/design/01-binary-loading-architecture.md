@@ -248,10 +248,18 @@ declare its fields. Three rules of the cache keep that true:
     throws a newly built exception with the same message. A mapping function of
     `computeIfAbsent` can throw no checked exception, so the computation throws it in a
     private carrier and the lookup throws it to the caller as it is.
-  - *The class of the value never outlives the receiver.* The entry refers to the class
-    of the value, so it is stored only when that class is loaded by the bootstrap loader,
-    by the loader of the receiver class or by an ancestor of that loader; otherwise the
-    lookup is answered without an entry, on every call — a rule of lifetime, not an error.
+  - *The class of the value never outlives the receiver, and is not a hidden class.* The
+    entry refers to the class of the value, so two conditions decide whether a key gets
+    an entry. A hidden class (JEP 371) never gets one, nor does an array of one — a
+    class that is not hidden itself and keeps its element class alive: a hidden class
+    reports the loader of the class that defined it, but a weak one is kept alive by
+    nothing but the references to it, and an entry in the map of a receiver class that
+    lives on would be such a reference. Every other class is stored only when it is
+    loaded by the bootstrap loader, by the loader of the receiver class or by an
+    ancestor of that loader. A value class that fails either condition — of a younger or
+    an unrelated loader, a hidden class, an array of one — is answered without an
+    entry, by a lookup on every call, with the same answer: rules of lifetime, not
+    errors.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -608,7 +616,10 @@ first, then by scanning the one-argument setters of that name for an assignable 
 `setX(List)` accepts an `ArrayList` or a `LinkedList` value (issue 13). The setter, or the
 answer that there is none, is resolved by `MemberCache.injectionSetter(receiver, name,
 valueClass)` once per (receiver class, name, value class) and reused by every further
-injection of any load (the "Reflection caches" component above).
+injection of any load (the "Reflection caches" component above) — unless the class of the
+value may outlive the receiver: a class of a younger or an unrelated loader, a hidden
+class (JEP 371) or an array of one gets no cache entry, which would keep it alive, and is
+resolved on every injection instead, with the same answer.
 `isNeedInjection` on `GenericLoader` makes every cloned loader re-inject the map into newly
 created nested instances, so a value read once at the top is available deep in the tree.
 `InputStreamLoader.load()` initializes the flag once per structure from the inherited context

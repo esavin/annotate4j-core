@@ -268,7 +268,11 @@ public class InputStreamLoader extends GenericLoader {
      * {@link MemberCache#injectionSetter(Class, String, Class)} and is reused by every
      * further injection, of this load and of every later one — the answer that there is no
      * suitable setter included; an ambiguous one is resolved again and throws again on
-     * every call (loader performance plan, task B.2). A key with no
+     * every call (loader performance plan, task B.2). One kind of value class is never
+     * kept by that cache and is resolved on every injection instead: a class that may
+     * outlive the target class — one of a younger or an unrelated loader, a hidden
+     * class (JEP 371) or an array of one — because an entry of the cache would keep it
+     * alive; the answer is the same either way. A key with no
      * matching setter is skipped with a {@code WARNING} naming the field: a target class is
      * not required to accept every injected variable, but a typo in {@code @Inject.fieldName}
      * must not stay silent. During a load the WARNING is logged once per (field name,
@@ -289,7 +293,10 @@ public class InputStreamLoader extends GenericLoader {
      * first instance of the class only; the {@code null}-value WARNING is not deduplicated.
      * The setter of a key comes from the cache of
      * {@link MemberCache#injectionSetter(Class, String, Class)}, so "no suitable setter"
-     * costs a lookup once per (target class, field name, value class) — the WARNING is
+     * costs a lookup once per (target class, field name, value class) — except for a
+     * value class that may outlive the target class, which the cache never keeps and
+     * which is therefore looked up on every injection (see
+     * {@link #injectVariable(Object, Map)}); the WARNING is
      * still decided per load tree, here.
      */
     static void injectVariable(Object injectable, Map<String, Object> injectedVariable,

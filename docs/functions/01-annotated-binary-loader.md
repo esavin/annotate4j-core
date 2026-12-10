@@ -139,7 +139,10 @@ injects the values through the JavaBean setters.
 - Injection is best-effort on the receiving side: `InputStreamLoader.injectVariable` resolves
   the setter by exact value type first, then by setter name with assignability (a
   `setX(List)` accepts any `List` implementation) — once per (target class, field name,
-  value class) in `MemberCache.injectionSetter`, reused by every further injection — and a
+  value class) in `MemberCache.injectionSetter`, reused by every further injection, except
+  for a value class that may outlive the target class (a class of a younger or an unrelated
+  loader, a hidden class or an array of one), which is resolved on every injection because a
+  cache entry would keep it alive — and a
   key with no matching setter on the
   target class is skipped with a `WARNING` naming the field instead of failing the load
   (issue 13); during a load the WARNING is logged once per field name and target class of
@@ -204,7 +207,7 @@ injects the values through the JavaBean setters.
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - resolves the inheritor class
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - copies read field values to the inheritor
 - src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: the ordered field arrays, the setters of the fields and the setters of the injected values
-- src/test/java/annotate4j/core/bin/utils/MemberCacheInjectionSetterCacheTest.java - TestNG test: the setter of an injected value is resolved once per (receiver class, field name, value class) — a thousand nested instances without the setter, a thousand loads of classes that accept it — an ambiguous injection throws anew on every call, and a value class that may outlive the receiver is answered without an entry
+- src/test/java/annotate4j/core/bin/utils/MemberCacheInjectionSetterCacheTest.java - TestNG test: the setter of an injected value is resolved once per (receiver class, field name, value class) — a thousand nested instances without the setter, a thousand loads of classes that accept it — an ambiguous injection throws anew on every call, a value class that may outlive the receiver (a class of another loader, a weak hidden class or an array of one) is answered without an entry
 - src/test/java/annotate4j/core/bin/utils/MemberCacheSetterCacheTest.java - TestNG test: the setter of a field is resolved once per (runtime class, field) pair — one load tree, a thousand load trees, a class switch, sibling subclasses, eight threads — and the lookup rejects a field that does not belong to the target class
 - src/test/java/annotate4j/core/tests/loader/SetterCacheMissingSetterTest.java - TestNG test: a missing setter fails every path (String, nested structure, array, Map, the field copy of a class switch) with the same message and the genuine `NoSuchMethodException` cause, and is logged at `FINE` once per field read while a pre-initialized container is filled in place
 - src/test/java/annotate4j/core/tests/loader/PreinitializedContainerContractTest.java - TestNG test: the pre-initialized container contract — in-place append without a setter, immutable containers rejected with a managed `FieldReadException`, a null getter without a setter fails fast, `dump(load(...))` coordination with the issue-06 size check (issue 28)
@@ -529,7 +532,11 @@ specific match. The resolution lives in
 (src/main/java/annotate4j/core/bin/utils/MemberCache.java) and runs once per (target class,
 field name, value class): the answer is reused by every further injection of any load, a
 missing setter is a cached answer like any other, and an ambiguous one is resolved again and
-throws again on every call. A key with no matching setter — a target class is not required to implement a
+throws again on every call. A value class that may outlive the target class gets no cache
+entry, because the entry would keep the class alive, and is resolved on every injection
+instead: a class of a younger or an unrelated loader, a hidden class (JEP 371 — a weak one
+is kept alive by nothing but the references to it, although it reports the loader of the
+class that defined it) or an array of one. A key with no matching setter — a target class is not required to implement a
 setter for every injected variable — is skipped with a `WARNING` logged by `InputStreamLoader`
 naming the field, so a typo in `@Inject.fieldName` is diagnosable (issue 13). On the load path
 (`GenericLoader.readNestedClassInstance`) the WARNING is logged once per field name and target

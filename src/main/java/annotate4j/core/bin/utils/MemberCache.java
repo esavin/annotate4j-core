@@ -51,7 +51,9 @@ import java.util.concurrent.atomic.LongAdder;
  * {@code InputStreamLoader.injectVariable} invokes to hand an injected value to an
  * instance: named after the injected field, with one parameter the runtime class of the
  * value is assignable to — the exact type first, then the most specific assignable type
- * (issue 13). It is resolved once per (receiver class, field name, value class) key.
+ * (issue 13). It is resolved once per (receiver class, field name, value class) key —
+ * for a value class that may die before the receiver, see "For how long" below, on
+ * every call instead.
  * Most structure classes have no setter for a given injected value: without the cache
  * every nested instance of every such class threw and caught a
  * {@code NoSuchMethodException} for its first lookup. "No suitable setter" is an answer
@@ -102,16 +104,27 @@ import java.util.concurrent.atomic.LongAdder;
  * the declaration itself, resolved through the classloader of the declaring class like
  * every type a class names.</li>
  * </ul>
- * The injection setter cache keeps the same guarantee by one rule of its own:
+ * The injection setter cache keeps the same guarantee by two conditions of its own,
+ * both decided before anything is stored:
  * <ul>
+ * <li><b>The class of the value is not a hidden class.</b> A hidden class (JEP 371)
+ * reports the loader of the class that defined it, but that loader does not keep a
+ * weak one alive: it is collected as soon as nothing refers to it, while the receiver
+ * class lives on. {@link #injectionSetter} therefore stores nothing for a hidden
+ * class — weak or strong, {@link Class} does not tell them apart — nor for an array
+ * of one: the array class is not hidden itself, reports the same loader and keeps its
+ * element class alive.</li>
  * <li><b>The class of the value never outlives the receiver.</b> The entry of
  * {@link #injectionSetter} lives in the map of the receiver class and refers to the
- * class of the value. It is stored only when that class is loaded by the bootstrap
- * loader, by the loader of the receiver class or by an ancestor of that loader;
- * otherwise the lookup is answered without an entry, on every call. The class of a
- * value from a younger or an unrelated loader, stored in the map of a receiver class
- * that lives longer, would be kept alive — with its classloader.</li>
+ * class of the value. Every other class is stored only when it is loaded by the
+ * bootstrap loader, by the loader of the receiver class or by an ancestor of that
+ * loader. The class of a value from a younger or an unrelated loader, stored in the
+ * map of a receiver class that lives longer, would be kept alive — with its
+ * classloader.</li>
  * </ul>
+ * A value class that fails either condition is answered without an entry, by a lookup
+ * on every call, and the answer is the same either way: both are rules of lifetime,
+ * not errors.
  *
  * <p><b>Thread safety.</b> The caches may be used from any number of threads at once. An
  * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a key that gets
@@ -310,7 +323,9 @@ public final class MemberCache {
      *
      * <p>The result is resolved once per (receiver class, field name, value class) key
      * and reused by every further call, and "there is no suitable setter" is a cached
-     * answer like any other. The cache returns the method, it does not invoke it.
+     * answer like any other — unless the class of the value may die before the receiver
+     * (see below): such a key is resolved on every call. The cache returns the method,
+     * it does not invoke it.
      *
      * <p><b>An ambiguity is not cached.</b> When several assignable candidates remain and
      * none of them is the most specific — their parameter types are incomparable, e.g.
@@ -323,14 +338,23 @@ public final class MemberCache {
      * computation of the key, so nothing is stored and every call resolves the key again
      * and throws a newly built exception with the same message.
      *
-     * <p><b>The class of the value must not outlive the receiver.</b> The entry of a key
-     * lives in the map of the receiver class and refers to the class of the value, so it
-     * is stored only when {@code valueClass} is loaded by the bootstrap loader, by the
-     * loader of {@code receiver} or by an ancestor of that loader. Any other value class —
-     * one of a younger loader, or of an unrelated one — is answered without an entry, by
-     * a lookup on every call: stored in the map of a receiver class that outlives it,
-     * such a class would be kept alive, with its classloader. That is a rule of lifetime,
-     * not an error: the answer is the same either way.
+     * <p><b>The class of the value must not outlive the receiver, and must not be a
+     * hidden class.</b> The entry of a key lives in the map of the receiver class and refers
+     * to the class of the value, so two conditions decide whether a key gets an entry:
+     * <ul>
+     * <li>a hidden class (JEP 371) never gets one, nor does an array of one — a class
+     * that is not hidden itself and keeps its element class alive: a hidden class
+     * reports the loader of the class that defined it, but a weak one is kept alive
+     * by nothing but the references to it;</li>
+     * <li>every other class gets one only when {@code valueClass} is loaded by the
+     * bootstrap loader, by the loader of {@code receiver} or by an ancestor of that
+     * loader.</li>
+     * </ul>
+     * Any other value class — one of a younger loader, or of an unrelated one, a
+     * hidden class or an array of one — is answered without an entry, by a lookup on
+     * every call: stored in the map of a receiver class that outlives it, such a class
+     * would be kept alive, with its classloader. That is a rule of lifetime, not an
+     * error: the answer is the same either way.
      *
      * @param receiver   the class of the instance the value is injected into
      * @param fieldName  the name of the injected variable, as {@code @Inject.fieldName}
@@ -363,11 +387,28 @@ public final class MemberCache {
 
     /**
      * Whether an entry that refers to {@code valueClass} may live in the map of
-     * {@code receiver}: the class of the value must never die before the receiver, which
-     * holds when the bootstrap loader defined it — it never dies — or when its loader is
-     * the loader of the receiver class or an ancestor of that loader.
+     * {@code receiver}: the class of the value must never die before the receiver. That
+     * is never certain for a hidden class (JEP 371), or for an array of one: a weak
+     * hidden class reports the loader of the class that defined it, but that loader
+     * does not keep it alive, so its loader can not tell whether it outlives the
+     * receiver — nothing is stored for it. The check is kept cheap because it runs
+     * once per injected value per nested instance: an array class is unwrapped to its
+     * element class only when the value class is an array.
+     * <p>For every other class the answer comes from its loader: the class never dies
+     * before the receiver when the bootstrap loader defined it — it never dies — or
+     * when its loader is the loader of the receiver class or an ancestor of that
+     * loader.
      */
     private static boolean valueClassIsStorable(Class<?> receiver, Class<?> valueClass) {
+        // an array class is never hidden itself; what it keeps alive is its element
+        // class, so that is the class to ask
+        Class<?> elementClass = valueClass;
+        while (elementClass.isArray()) {
+            elementClass = elementClass.getComponentType();
+        }
+        if (elementClass.isHidden()) {
+            return false;
+        }
         ClassLoader valueLoader = valueClass.getClassLoader();
         if (valueLoader == null) {
             return true;
