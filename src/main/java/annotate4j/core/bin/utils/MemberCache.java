@@ -21,12 +21,12 @@ import java.util.concurrent.atomic.LongAdder;
  * result that depends on classes alone — the ordered field array of a class pair, the
  * setter of a field, the setter that accepts an injected value, the no-argument
  * constructor of a class, the getter of a field — is resolved once and reused by every
- * further call, for the life of the classes. One
- * policy serves every cache: the key is a {@link Class} object, the entries live in a
- * {@link ClassValue} and die together with the class, a value is created only by
- * {@link ConcurrentHashMap#computeIfAbsent} or, where there is no map, by the
- * {@link ClassValue} itself, a stored value is never modified, a failure records no
- * entry — and no lookup of this class pins a class or its classloader.
+ * further call, for the life of the classes. One policy serves every cache: the key is
+ * a {@link Class} object, the entries live in a {@link ClassValue} and die together with
+ * the class, a value is created only by {@link ConcurrentHashMap#computeIfAbsent} or,
+ * where there is no map, by the {@link ClassValue} itself, a stored value is never
+ * modified, a failure records no entry — and no lookup of this class pins a class or
+ * its classloader.
  *
  * <p><b>The ordered fields of a structure class.</b> The array of the {@link Field}s
  * that carry {@link FieldOrder}, ordered by index, of one instance class and its
@@ -141,11 +141,11 @@ import java.util.concurrent.atomic.LongAdder;
  * <ul>
  * <li><b>A field belongs to the class it is asked for.</b> {@link #setter} and
  * {@link #getter} reject a {@link Field} whose declaring class is neither a superclass
- * nor an interface of the target class, before anything is touched. On every path of the library the field comes
- * from the ordered fields of the very instance, so the check never fires there. It keeps
- * a foreign field out of the map of a class that never dies — {@code String},
- * {@code Object}, a primitive — where it would keep the class that declares it, and that
- * class's classloader, alive forever.</li>
+ * nor an interface of the target class, before anything is touched. On every path of
+ * the library the field comes from the ordered fields of the very instance, so the
+ * check never fires there. It keeps a foreign field out of the map of a class that
+ * never dies — {@code String}, {@code Object}, a primitive — where it would keep the
+ * class that declares it, and that class's classloader, alive forever.</li>
  * <li><b>A method belongs to the same hierarchy as its field.</b> The setter is declared
  * by the target class or by one of its ancestors, like the field, and takes the type of
  * the field as its parameter, which the ordered fields of the same class hold as well;
@@ -191,9 +191,9 @@ import java.util.concurrent.atomic.LongAdder;
  * that meet a class before its value is associated may each compute it — up to one
  * computation per racing thread —, and one result is associated and handed to all of
  * them. The computation is a pure lookup, so a duplicated one costs one lookup of that
- * class, once, and changes nothing. A computation that fails stores no
- * entry (see "Failures are not cached" below), so a failing key is computed again on
- * every call for it, by every thread that asks for it.
+ * class, once, and changes nothing. A computation that fails stores no entry (see
+ * "Failures are not cached" below), so a failing key is computed again on every call
+ * for it, by every thread that asks for it.
  *
  * <p><b>Recursion inside {@code computeIfAbsent}.</b> The entry of a class takes the
  * ordered fields of its superclasses from their own entries instead of walking them
@@ -206,10 +206,10 @@ import java.util.concurrent.atomic.LongAdder;
  * rule of "For how long" above). They are computed inside the entry of the class below,
  * touching no map, every time that entry is computed. The compute functions of the
  * member caches — the two setters, the getter, the constructor — ask for no field list
- * and call no other lookup of this class: the
- * ordered fields are entered by nested {@code computeIfAbsent} calls from a subclass to
- * its superclass, and a lookup of a subclass from inside a member cache — while another
- * thread holds a bin of a superclass — would lock in the reversed order.
+ * and call no other lookup of this class: the ordered fields are entered by nested
+ * {@code computeIfAbsent} calls from a subclass to its superclass, and a lookup of a
+ * subclass from inside a member cache — while another thread holds a bin of a
+ * superclass — would lock in the reversed order.
  *
  * <p><b>Failures are not cached.</b> A computation that fails — two fields sharing a
  * {@link FieldOrder} index throw an {@link IllegalStateException} — records nothing for

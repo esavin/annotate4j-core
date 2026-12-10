@@ -46,8 +46,9 @@ Java packages (all under the `annotate4j.core` root package):
   writes annotated objects back to a binary stream. Files: `src/main/java/annotate4j/core/bin/dump/`.
 - `annotate4j.core.bin.utils` — reflection/annotation helpers (`FieldsBuilder`,
   `ReflectionHelper`, `AnnotationHelper`), the reflection caches keyed by `Class` — ordered
-  field arrays, field setters, injection setters, no-argument constructors and field getters (`MemberCache`) — class switching (`ClassSwitcher`,
-  `ClassSwitcherImpl`, `ExternalClassProvider`) and casting (`CastHelper`, `CastHelperImpl`).
+  field arrays, field setters, injection setters, no-argument constructors and field
+  getters (`MemberCache`) — class switching (`ClassSwitcher`, `ClassSwitcherImpl`,
+  `ExternalClassProvider`) and casting (`CastHelper`, `CastHelperImpl`).
   Files: `src/main/java/annotate4j/core/bin/utils/`.
 - `annotate4j.core.bin.exceptions` / `annotate4j.core.bin.dump.exceptions` — binary
   read/write exceptions. Files: `src/main/java/annotate4j/core/bin/`.

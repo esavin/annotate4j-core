@@ -302,8 +302,8 @@ declare its fields. Three rules of the cache keep that true:
   of an inheritor; both resolve through the cache only now, and the instantiation
   stays in them.
   It has to: the access check of `Constructor.newInstance` is made against the caller,
-  so a no-argument constructor that is not public, or one of a class that is not
-  public, is invocable from the package of the loader and is not from `MemberCache` —
+  so a package-private constructor, or a constructor of a package-private class, is
+  invocable from the package of the loader and is not from `MemberCache` —
   `src/test/java/annotate4j/core/bin/loader/PackagePrivateConstructorLoadTest.java`
   loads a nested structure whose public class has a package-private constructor.
   Nothing is made accessible (decision K6 of the plan): an abstract class, a

@@ -883,7 +883,10 @@ public class MemberCacheGetterCacheTest {
     public static class CountedNested extends Nested {
     }
 
-    /** A structure whose only ordered field has no getter. Its pair belongs to {@link #testAMissingGetterIsResolvedOnceAndFailsEveryDump}. */
+    /**
+     * A structure whose only ordered field has no getter. Its pair belongs to
+     * {@link #testAMissingGetterIsResolvedOnceAndFailsEveryDump}.
+     */
     public static class WithoutGetter {
         @FieldOrder(index = 1)
         private int value;
