@@ -167,8 +167,27 @@ public final class MemberCache {
      * that is cached like any other. A computation that throws is not counted.
      */
     static final LongAdder settersComputed = new LongAdder();
+    /**
+     * Injection setters resolved by reflection (loader performance plan, task B.2). The
+     * seam of the tests of the task: while there is no cache it counts the lookups of the
+     * loader — one per completed lookup, through
+     * {@link #countInjectionSetterLookup()}; the cache of the task counts its computations
+     * instead, one per (receiver class, field name, value class) key. A lookup that throws
+     * — an ambiguous injection — is not counted either way.
+     */
+    static final LongAdder injectionSettersComputed = new LongAdder();
 
     private MemberCache() {
+    }
+
+    /**
+     * Counts one completed injection setter lookup of the uncached loader: the seam of the
+     * tests of task B.2 of the loader performance plan. The counter is package-private
+     * and the lookup runs in the loader package, so this is its one way in; the cache of
+     * the task counts inside the cache and this method goes.
+     */
+    public static void countInjectionSetterLookup() {
+        injectionSettersComputed.increment();
     }
 
     /**
@@ -431,7 +450,7 @@ public final class MemberCache {
     }
 
     /**
-     * Sets the four counters back to zero. For tests and audits only: nothing in the
+     * Sets the five counters back to zero. For tests and audits only: nothing in the
      * library calls it.
      */
     static void resetCounters() {
@@ -439,5 +458,6 @@ public final class MemberCache {
         declaredFieldsExamined.reset();
         unorderedFieldsExamined.reset();
         settersComputed.reset();
+        injectionSettersComputed.reset();
     }
 }

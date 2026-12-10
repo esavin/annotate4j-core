@@ -346,7 +346,11 @@ public class InputStreamLoader extends GenericLoader {
             throws ResolveException {
         String setterName = ReflectionHelper.getSetterName(fieldName);
         try {
-            return clazz.getMethod(setterName, valueClass);
+            Method exact = clazz.getMethod(setterName, valueClass);
+            // the seam of the tests of task B.2 of the loader performance plan: the
+            // uncached lookup is counted where it completes
+            MemberCache.countInjectionSetterLookup();
+            return exact;
         } catch (NoSuchMethodException e) {
             // no exact match: scan the setters by name below
         }
@@ -360,6 +364,9 @@ public class InputStreamLoader extends GenericLoader {
             }
         }
         if (candidates.isEmpty()) {
+            // the seam of the tests of task B.2 of the loader performance plan: the
+            // uncached lookup is counted where it completes
+            MemberCache.countInjectionSetterLookup();
             return null;
         }
         // the most specific candidates: a candidate is dropped when another candidate's
@@ -392,6 +399,9 @@ public class InputStreamLoader extends GenericLoader {
             }
         }
         if (mostSpecific.size() == 1) {
+            // the seam of the tests of task B.2 of the loader performance plan: the
+            // uncached lookup is counted where it completes
+            MemberCache.countInjectionSetterLookup();
             return mostSpecific.get(0);
         }
         List<String> signatures = new ArrayList<>();
