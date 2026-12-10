@@ -360,8 +360,30 @@ public final class MemberCache {
      * locked, nothing is allocated.
      */
     static final LongAdder constructorRequests = new LongAdder();
+    /**
+     * Getters resolved. A seam of the red commit of task B.4 of the loader performance
+     * plan: it counts every lookup of a getter that the call sites of the dumper run
+     * themselves, before the cache exists.
+     */
+    static final LongAdder gettersComputed = new LongAdder();
+    /**
+     * Requests for the getter of a field. A seam of the red commit of task B.4 of the
+     * loader performance plan, counted together with {@link #gettersComputed}.
+     */
+    static final LongAdder getterRequests = new LongAdder();
 
     private MemberCache() {
+    }
+
+    /**
+     * Temporary seam of the red commit of task B.4 of the loader performance plan:
+     * counts a lookup of the getter of a field that a call site of the dumper runs
+     * itself, as the uncached code does today. The commit that adds the cache removes
+     * it.
+     */
+    public static void countGetterLookup() {
+        gettersComputed.increment();
+        getterRequests.increment();
     }
 
     /**
@@ -979,7 +1001,7 @@ public final class MemberCache {
     }
 
     /**
-     * Sets the nine counters back to zero. For tests and audits only: nothing in the
+     * Sets the eleven counters back to zero. For tests and audits only: nothing in the
      * library calls it.
      */
     static void resetCounters() {
@@ -992,5 +1014,7 @@ public final class MemberCache {
         injectionSetterRequests.reset();
         constructorsComputed.reset();
         constructorRequests.reset();
+        gettersComputed.reset();
+        getterRequests.reset();
     }
 }

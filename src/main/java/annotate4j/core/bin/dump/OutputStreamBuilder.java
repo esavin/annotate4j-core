@@ -11,6 +11,7 @@ import annotate4j.core.bin.dump.exceptions.FieldWriteException;
 import annotate4j.core.bin.utils.AnnotationHelper;
 import annotate4j.core.bin.utils.ContainerSizeHelper;
 import annotate4j.core.bin.utils.FieldsBuilder;
+import annotate4j.core.bin.utils.MemberCache;
 import annotate4j.core.bin.utils.ReflectionHelper;
 
 import java.io.DataOutput;
@@ -293,6 +294,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeByte(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Byte b = (Byte) m.invoke(instance);
         if (b == null) {
@@ -306,6 +308,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeShort(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Short b = (Short) m.invoke(instance);
         if (b == null) {
@@ -320,6 +323,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeLong(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Long l = (Long) m.invoke(instance);
         if (l == null) {
@@ -334,6 +338,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeInt(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Integer i = (Integer) m.invoke(instance);
         if (i == null) {
@@ -350,6 +355,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Class fieldType = f.getType();
         if (fieldType.equals(String.class)) {
+            MemberCache.countGetterLookup();
             Method m = ReflectionHelper.getGetter(instance.getClass(), f);
             String s = (String) m.invoke(instance);
             if (s == null) {
@@ -597,6 +603,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             // until-EOF containers have no declared size: the whole container is written
             return;
         }
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object value = m.invoke(instance);
         if (value == null) {
@@ -718,6 +725,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private boolean writeList(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         List l = (List) m.invoke(instance);
         if (l == null) {
@@ -760,6 +768,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private boolean writeMap(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Map map = (Map) m.invoke(instance);
         if (map == null) {
@@ -913,6 +922,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      */
     private boolean writeObjectArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object array = m.invoke(instance);
         if (array == null) {
@@ -927,6 +937,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeStringArray(Field f) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, IOException, FieldWriteException {
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         String[] array = (String[]) m.invoke(instance);
         if (array == null) {
@@ -957,6 +968,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeByteArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         byte[] array = (byte[]) m.invoke(instance);
         if (array == null) {
@@ -974,6 +986,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeShortArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         short[] array = (short[]) m.invoke(instance);
         if (array == null) {
@@ -994,6 +1007,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeIntArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         int[] array = (int[]) m.invoke(instance);
         if (array == null) {
@@ -1014,6 +1028,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeLongArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         long[] array = (long[]) m.invoke(instance);
         if (array == null) {
@@ -1054,6 +1069,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                     + " byte/short/int/long (primitive or boxed), String, List/Map/array"
                     + " containers and nested structures with @FieldOrder fields");
         }
+        MemberCache.countGetterLookup();
         Method m = ReflectionHelper.getGetter(instance.getClass(), f);
         Object obj = m.invoke(instance);
         if (obj == null) {
