@@ -235,12 +235,14 @@ public class MemberCacheInjectionSetterCacheTest {
      *
      * <p>Whether a fixture can tell the sort from the order of the lookup is up to the
      * JVM: it does so only when {@code Class.getMethods()} reports its candidates
-     * unsorted, and that order is no contract. On JDK 21 and 25 it is the order of the
-     * class file without the coverage agent of the suite and the reverse of it with the
-     * agent, so the two-overload fixture alone can not tell them apart in the suite —
-     * there the JVM reports its candidates sorted —, while each three-overload fixture is
-     * reported unsorted either way. A lookup that lists the candidates unsorted fails
-     * here in the suite, on the three-overload fixtures.
+     * unsorted, and that order is no contract. Measured on JDK 21 and 25: in the suite —
+     * with the coverage agent — the JVM reports the candidates of the two-overload fixture
+     * in the sorted order, so that fixture alone can not tell them apart there, while it
+     * reports each three-overload fixture unsorted; without the agent the two-overload
+     * fixture comes out unsorted. For other classes the order was neither that of the
+     * class file nor its reverse. A lookup that lists the candidates unsorted therefore
+     * fails here in the suite, on the three-overload fixtures, and outside the suite on
+     * the two-overload one.
      */
     @Test
     public void testAnAmbiguityListsItsCandidatesSorted() throws Exception {
