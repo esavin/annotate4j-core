@@ -26,16 +26,18 @@ import java.util.concurrent.atomic.LongAdder;
  * <p><b>For how long.</b> For the life of the class. The entries live in a
  * {@link ClassValue}: one map per instance class, keyed by the parent class. An entry
  * therefore dies together with its class, and no static state pins a class or its
- * classloader. One precondition keeps that true for every entry: the parent class is
- * {@link Object} or an ancestor of the instance class. {@link #orderedFields} rejects any
- * other parent before the cache is touched — an entry keyed by a foreign class in the map
- * of a class that never dies ({@code Object} at the top of an endless walk, or a primitive
- * asked for itself) would keep that class and its classloader alive forever.
+ * classloader. {@link #orderedFields} keeps that true by checking the parent class before
+ * it touches the cache (its Javadoc states the precondition and what it rejects): an
+ * entry keyed by a foreign class in the map of a class that never dies — {@code Object},
+ * asked for it at the top of the walk, or a primitive asked for itself — would keep that
+ * class and its classloader alive forever.
  *
  * <p><b>Thread safety.</b> The cache may be used from any number of threads at once. An
- * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so the computation
- * of a pair runs at most once however many threads ask for the pair at the same time, and
- * a cached array is never modified after it is stored.
+ * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a pair that gets
+ * an entry is computed once however many threads ask for the pair at the same time, and
+ * a cached array is never modified after it is stored. A computation that fails stores no
+ * entry (see "Failures are not cached" below), so a failing pair is computed again on
+ * every call for it, by every thread that asks for it.
  *
  * <p><b>Recursion inside {@code computeIfAbsent}.</b> The entry of a class takes the
  * ordered fields of its superclasses from their own entries instead of walking them
@@ -46,9 +48,11 @@ import java.util.concurrent.atomic.LongAdder;
  * not block each other for good.
  *
  * <p><b>Failures are not cached.</b> A computation that fails — two fields sharing a
- * {@link FieldOrder} index throw an {@link IllegalStateException} — records nothing: no
- * entry is stored when the computation throws, so every later call computes again and
- * throws a newly built exception with the same message, exactly as without the cache.
+ * {@link FieldOrder} index throw an {@link IllegalStateException} — records nothing for
+ * its own pair: no entry is stored when the computation throws, so every later call for
+ * the pair computes again and throws a newly built exception with the same message,
+ * exactly as without the cache. The entries the walk stored before it reached the failing
+ * class — those of its superclasses — stay; they are valid on their own.
  *
  * <p><b>The caller may modify the returned array.</b> Every call returns a fresh copy of
  * the cached array; the copy is the caller's own, the cached one stays untouched.
@@ -71,9 +75,9 @@ public final class MemberCache {
             };
 
     /**
-     * Ordered field arrays computed: one increment per computation of the entry of a class
-     * pair, so also the number of distinct class pairs computed successfully. A failed
-     * computation computes no array and is not counted.
+     * Ordered field arrays computed and stored: one increment per computation that stores
+     * an entry, so also the number of distinct class pairs the cache holds. A computation
+     * that throws is not counted.
      */
     static final LongAdder fieldsComputed = new LongAdder();
     /** Declared fields examined while computing the ordered field arrays: one increment per declared field. */
@@ -96,19 +100,28 @@ public final class MemberCache {
      * inherited ones. The result is a fresh copy of the cached array: the caller may
      * modify it.
      *
-     * <p>The parent class must be {@link Object} or an ancestor of {@code instanceClass};
-     * any other parent class is rejected before the cache is touched, with the same
+     * <p><b>The parent class.</b> {@code parentClass} must be {@link Object} or an
+     * ancestor of {@code instanceClass}. An ancestor that is not on the superclass chain
+     * is a legal parent — an interface the class implements, an array class for an array
+     * class: the walk does not meet it and ends at {@link Object}, so the whole chain is
+     * ordered. The parent class is checked here, once, before anything is touched; the
+     * walk up the hierarchy does not check it again. Any other parent class — one that is
+     * neither {@link Object} nor an ancestor — is rejected with the same
      * {@link IllegalArgumentException} that {@code FieldsBuilder.buildFields} throws for a
-     * parent object outside the hierarchy (one check for both entry points). The
-     * precondition exists for the lifetime promised in the class comment: without it the
-     * walk would never meet its boundary and would store an entry keyed by the foreign
-     * class in the map of a class that never dies — {@code Object} at the top of the walk,
-     * or a primitive asked for itself — keeping the foreign class and its classloader
-     * alive forever.
+     * parent object outside the hierarchy (one check for both entry points). Nothing is
+     * touched then: not even the map of the instance class is created, no entry is
+     * stored, no declared field is examined.
      *
      * <p>A parent class that is the instance class itself ends the walk before anything
      * else: nothing is declared below the class itself (issue 25), so the result is empty
      * and neither the cache nor the declared fields are touched.
+     *
+     * <p><b>Identity of the fields.</b> Two calls for one class pair return two arrays
+     * whose elements are the same {@code Field} objects, for as long as the entry lives —
+     * the life of the class. No more than that holds: an entry computed for another
+     * parent class may hold another {@code Field} object for the same declared field, so
+     * a caller that keeps {@code Field} objects may compare them by identity inside one
+     * class pair only.
      *
      * @param instanceClass the class whose ordered fields below {@code parentClass} are returned
      * @param parentClass   the class whose own fields and whose ancestors' fields are
@@ -118,8 +131,10 @@ public final class MemberCache {
      * @throws NullPointerException if {@code instanceClass} or {@code parentClass} is {@code null}
      * @throws IllegalArgumentException if {@code parentClass} is neither {@link Object} nor
      *         an ancestor of {@code instanceClass}; nothing is touched then
-     * @throws IllegalStateException if two of the fields share a {@link FieldOrder} index;
-     *         nothing is cached then, the next call throws again
+     * @throws IllegalStateException if two of the fields share a {@link FieldOrder} index.
+     *         The failing pair gets no entry and the next call for it throws again; the
+     *         entries of the superclasses of the failing class that the walk stored before
+     *         it reached that class stay — they are valid
      */
     public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass) {
         Objects.requireNonNull(instanceClass, "instanceClass must not be null");
@@ -128,16 +143,16 @@ public final class MemberCache {
         if (instanceClass == parentClass) {
             return new Field[0];
         }
-        Field[] cached = ORDERED_FIELDS.get(instanceClass)
-                .computeIfAbsent(parentClass, key -> computeOrderedFields(instanceClass, key));
-        return cached.clone();
+        return entry(instanceClass, parentClass);
     }
 
     /**
-     * Checks the precondition of both entry points of the cache,
-     * {@link #orderedFields} and {@code FieldsBuilder.buildFields}: {@code parentClass}
-     * must be {@link Object} or an ancestor of {@code instanceClass}. Each of them calls
-     * this method before it touches the cache, so the check and its message exist once.
+     * Checks the parent class for the two public entry points,
+     * {@link #orderedFields} and {@code FieldsBuilder.buildFields}, before either one
+     * touches anything (the precondition is stated in the Javadoc of
+     * {@link #orderedFields}): one method, so the exception and its message exist once.
+     * The walk up the hierarchy inside the cache does not call it — a superclass asked
+     * for the parent class of a pair that passed the check passes it as well.
      *
      * @throws IllegalArgumentException if {@code parentClass} is neither {@link Object} nor
      *         an ancestor of {@code instanceClass}
@@ -150,9 +165,28 @@ public final class MemberCache {
     }
 
     /**
+     * Returns a copy of the entry of one class pair, computing the entry when the pair is
+     * met for the first time. No check of the parent class runs here:
+     * {@link #orderedFields} has checked the pair, and a superclass asked for the same
+     * parent class meets the precondition whenever the class below it does.
+     */
+    private static Field[] entry(Class<?> instanceClass, Class<?> parentClass) {
+        Field[] cached = ORDERED_FIELDS.get(instanceClass)
+                .computeIfAbsent(parentClass, key -> computeOrderedFields(instanceClass, key));
+        return cached.clone();
+    }
+
+    /**
      * Computes the entry of one class pair: the declared fields of {@code instanceClass}
      * and the ordered fields of its superclasses below {@code parentClass}, ordered by
-     * index. Runs at most once per pair.
+     * index. Runs at most once per pair that gets an entry; a pair whose computation
+     * fails is computed again on every call for it.
+     *
+     * <p>The walk ends at the parent class, and at {@link Object} as well: a class whose
+     * superclass is {@code Object} has no inherited part, whatever the parent class is.
+     * {@code Object} declares no field, so the result is the same as if it was examined;
+     * and the walk never asks {@code Object} for a parent class that is an ancestor of
+     * the asked class but not of {@code Object}.
      *
      * <p>The union is examined with the inherited ordered fields first and the declared
      * fields of the class after them, in the order of {@link Class#getDeclaredFields()}:
@@ -167,9 +201,12 @@ public final class MemberCache {
     private static Field[] computeOrderedFields(Class<?> instanceClass, Class<?> parentClass) {
         Field[] declared = instanceClass.getDeclaredFields();
         Class<?> superClass = instanceClass.getSuperclass();
-        Field[] inherited = (superClass == null || superClass == parentClass)
+        // the superclass Object ends the inherited part as the parent class does: it
+        // declares no field, and so the walk never asks Object for a parent class that is
+        // an ancestor of this class but not of Object (an interface, an array class)
+        Field[] inherited = (superClass == null || superClass == Object.class || superClass == parentClass)
                 ? new Field[0]
-                : orderedFields(superClass, parentClass);
+                : entry(superClass, parentClass);
 
         Map<Integer, Field> byIndex = new TreeMap<>();
         for (Field inheritedField : inherited) {

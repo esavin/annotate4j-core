@@ -128,37 +128,54 @@ public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass
 ```
 - **Storage.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per instance
   class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
-  as its class and dies with it — no static state pins a class or its classloader. One
-  precondition keeps that true for every entry: the parent class is `Object` or an ancestor
-  of the instance class. `MemberCache.orderedFields` rejects any other parent before the
-  cache is touched — an entry keyed by a foreign class in the map of a class that never dies
-  (`Object` at the top of an endless walk, or a primitive asked for itself) would pin that
-  class and its class loader forever.
-- **One entry per pair, computed at most once.** An entry is created only by
-  `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
+  as its class and dies with it — no static state pins a class or its classloader. The parent
+  check (below) keeps that true for every entry: a foreign parent class is rejected before the
+  cache is touched, and a legal parent class that is not on the superclass chain (an interface
+  the class implements, an array class for an array class) gets entries in the maps of the
+  classes of the chain only — the walk stops below `Object`, which declares no field, so no
+  entry keyed by such a parent lands in the map of `Object`. Without the check, an entry keyed
+  by a foreign class in the map of a class that never dies (`Object` at the top of the walk, or
+  a primitive asked for itself) would pin that class and its class loader forever.
+- **One entry per pair, computed once when the computation succeeds.** An entry is created only
+  by `ConcurrentHashMap.computeIfAbsent`, never by a "read — compute — put" sequence: several
   threads that meet the same pair at the same time get one computation, and each of them its
-  own copy of the array.
+  own copy of the array. A pair whose computation fails stores nothing and is computed again
+  on every call ("Failures are not cached" below).
 - **Superclass levels come from their own entries.** The entry of a class takes the ordered
-  fields of its superclasses from `orderedFields(superClass, parentClass)` instead of walking
-  them again. Every class has a map of its own and a class hierarchy has no cycles, so the
-  computation never re-enters the map it is running in (`computeIfAbsent` would reject that
-  with "Recursive update"). The union is examined with the inherited fields first and the
-  declared fields of the class after them, so the duplicate-index message is the same as
-  without the cache.
+  fields of its superclasses from the entry of the superclass for the same parent class —
+  `entry(superClass, parentClass)`, a private method of `MemberCache` that holds
+  `computeIfAbsent` and the copy, without the check of the parent class — instead of walking
+  them again. The walk ends at the parent class and at `Object`. Every class has a map of its
+  own and a class hierarchy has no cycles, so the computation never re-enters the map it is
+  running in (`computeIfAbsent` would reject that with "Recursive update"). The union is
+  examined with the inherited fields first and the declared fields of the class after them, so
+  the duplicate-index message is the same as without the cache.
 - **No exceptions on the hot path.** A field without `@FieldOrder` is a plain result of
   `Field.getAnnotation`, not a thrown and caught pair of exceptions.
 - **The caller may modify the returned array.** Every call returns a fresh copy of the cached
-  array, which is never modified after it is stored.
+  array, which is never modified after it is stored. The `Field` objects are those of the
+  entry: the same class pair answers the same `Field` objects for the life of the class, while
+  an entry computed for another parent class may hold other `Field` objects for the same
+  declaration — the setter cache of stage B, keyed by `Field`, may rely on this and nothing
+  more.
 - **Failures are not cached.** A duplicate `@FieldOrder` index throws a newly built
-  `IllegalStateException` on every call: a computation that throws records no entry.
+  `IllegalStateException` on every call: a computation that throws records no entry for its
+  own pair. The entries of the superclasses of the failing class that the walk stored before
+  it reached that class stay — they are valid.
 - **Checks stay before the cache.** `FieldsBuilder.buildFields` rejects a `null` instance and a
   parent that is not an ancestor and answers a parent of the same class before the cache is
   touched, with the same exceptions as before the cache. The ancestor check is one
-  package-private method (`MemberCache.checkParent`) that `MemberCache.orderedFields` applies
-  as well before it touches the cache, so the exception and its text exist once.
+  package-private method (`MemberCache.checkParent`) that both public entry points —
+  `FieldsBuilder.buildFields` and `MemberCache.orderedFields` — apply before they touch
+  anything, so the exception and its text exist once; the walk up the hierarchy does not
+  repeat it. The precondition is `Object` or an ancestor of the instance class: a parent that
+  is an ancestor without being on the superclass chain passes it and gets the whole chain,
+  exactly as before the cache; a parent that fails it touches nothing.
 - **Counters.** The package-private static counters `fieldsComputed`,
   `declaredFieldsExamined` and `unorderedFieldsExamined` (reset by `resetCounters()`) are read
-  by the tests and the audit of the plan; nothing in the library resets them.
+  by the tests and the audit of the plan; nothing in the library resets them. `fieldsComputed`
+  counts the computations that stored an entry — so also the distinct class pairs the cache
+  holds; a computation that throws is not counted.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -628,13 +645,15 @@ defaults.
   loaded by another classloader, pinned every loaded class and its classloader forever, and
   threw a bare `NullPointerException` when the parent object was not an ancestor of the
   instance class. The cache is keyed by the `Class` objects themselves and an entry dies together
-  with its class; the parent check runs before the cache is touched — in `buildFields` and, by
-  the same check, in `MemberCache.orderedFields` itself — so that no entry keyed by a foreign
-  class can land in the map of a class that never dies. An
-  entry is created only by `computeIfAbsent`, so a pair is computed at most once however many
-  threads meet it; every call returns a fresh copy of the cached array; and a failed
-  computation (a duplicate `@FieldOrder` index) records nothing, so it throws again on every
-  call with the same message.
+  with its class. The parent check runs once, at each public entry point — `buildFields` and
+  `MemberCache.orderedFields` — before anything is touched, and the walk up the hierarchy
+  does not repeat it: no entry keyed by a foreign class can land in the cache, and the walk
+  stops below `Object`, so a legal parent class outside the superclass chain never puts an
+  entry into the map of a class that never dies. An
+  entry is created only by `computeIfAbsent`, so a pair is computed once, however many
+  threads meet it, when its computation succeeds; every call returns a fresh copy of the
+  cached array; and a failed computation (a duplicate `@FieldOrder` index) records no entry
+  for its pair, so it throws again on every call with the same message.
 - **Optional delegation** — `StructureDescriptor.getLoader` / `getDumpBuilder` return `null` to
   select the standard implementation, keeping format-specific loaders out of the core.
 - **Annotation-driven dispatch** — `readField` tries numeric read, then container (`List`, array,

@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Counters of the ordered-field cache (loader performance plan, stage A): the ordered field
  * array is computed once per (instance class, parent class) pair, and a pair that is
  * already computed examines nothing again. A failed computation (a duplicate
- * {@code @FieldOrder} index) records nothing, so it runs again on every call.
+ * {@code @FieldOrder} index) records no entry for its own pair, so it runs again on every
+ * call.
  *
  * <p>Performance is checked by counters, never by time. The counters are the package-private
  * fields of {@link MemberCache} and are reset before every test. A test that expects exact
@@ -245,9 +246,10 @@ public class MemberCacheCountersTest {
     }
 
     /**
-     * A computation that fails computes no array and is not counted — whether the duplicate
-     * index is declared by the asked class itself or by a class above it, where the levels
-     * below never get to finish.
+     * A computation that throws is not counted — whether the duplicate index is declared
+     * by the asked class itself or by a superclass of it. In the second case the walk
+     * reaches the superclass first and fails there, so the asked class and the classes
+     * between it and the failing one never get to finish: no entry is stored at all.
      */
     @Test
     public void testFailedComputationIsNotCounted() {
