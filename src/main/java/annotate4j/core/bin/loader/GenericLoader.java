@@ -466,11 +466,39 @@ public abstract class GenericLoader implements Loader, Cloneable {
         }
     }
 
+    /**
+     * Creates the nested instance of {@code clazz} through its no-argument constructor,
+     * injects the injected values into it and loads its fields with a clone of this
+     * loader.
+     *
+     * <p>The constructor comes from the cache of
+     * {@link MemberCache#noArgConstructor(Class)}, resolved once per class and reused by
+     * every further nested instance; before the cache the lookup ran for every nested
+     * instance of every load. The instantiation itself stays here:
+     * {@code Constructor.newInstance} checks access against its caller, and the caller
+     * has to be the loader — a constructor that is not public, or one of a class that is
+     * not public, is invocable from the package of the loader and from there alone, and
+     * nothing is made accessible (decision K6). A constructor that throws, an abstract
+     * class, a non-public class, an inaccessible constructor: the same
+     * {@code InvocationTargetException}, {@code InstantiationException},
+     * {@code IllegalAccessException} causes as before the cache.
+     *
+     * <p>A missing constructor must fail the load exactly as the reflective lookup did
+     * before the cache: the {@code FieldReadException} gets the genuine
+     * {@code NoSuchMethodException} of the JDK as its cause, not an exception built from
+     * the cached answer. The cache answers {@code null} only when the reflective lookup
+     * throws, so on a cached miss the lookup runs once more — inside the same
+     * {@code try} — and its exception reaches the {@code catch}.
+     */
     private Object readNestedClassInstance(Class clazz) throws FieldReadException {
         Object obj;
         try {
-            MemberCache.countConstructorLookup();
-            obj = clazz.getDeclaredConstructor().newInstance();
+            Constructor<?> constructor = MemberCache.noArgConstructor(clazz);
+            if (constructor == null) {
+                // a cached miss: the lookup throws the NoSuchMethodException of the JDK
+                constructor = clazz.getDeclaredConstructor();
+            }
+            obj = constructor.newInstance();
             if (isNeedInjection) {
                 try {
                     InputStreamLoader.injectVariable(obj, injectedVariable, warnedInjections);

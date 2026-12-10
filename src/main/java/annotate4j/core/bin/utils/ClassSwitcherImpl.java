@@ -6,6 +6,7 @@ import annotate4j.core.bin.exceptions.ResolvedClassNotFoundException;
 import annotate4j.core.exceptions.InheritorNotFoundException;
 import annotate4j.core.bin.loader.InputStreamLoader;
 
+import java.lang.reflect.Constructor;
 import java.util.*;
 
 /**
@@ -20,6 +21,16 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
      * only within this call: the switcher keeps no per-call state, so one switcher
      * instance can be shared by the whole loader clone tree — and by concurrent loads —
      * without races on the injected values (issue 13).
+     *
+     * <p>The inheritor is created through its no-argument constructor, which comes from
+     * the cache of {@link MemberCache#noArgConstructor(Class)}: resolved once per class
+     * and reused by every further switch to it, where the lookup used to run for every
+     * instance. The instantiation itself stays here — {@code Constructor.newInstance}
+     * checks access against its caller — and so does the failure: a class without a
+     * no-argument constructor, an abstract class, an inaccessible constructor and a
+     * constructor that throws fail every switch with the same {@link ResolveException}
+     * and the same cause as before the cache; on a cached miss the lookup runs once
+     * more, so that the {@code NoSuchMethodException} of the JDK itself is the cause.
      */
     public V switchClass(T object, Map<String, Object> injectedVariable) throws ResolveException {
         if (!ReflectionHelper.isDirectImplementsOrExtends(object.getClass(), HasSubclass.class)) {
@@ -55,8 +66,15 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
             throw new ResolvedClassNotFoundException(object.getClass().getName(), key);
         }
         try {
-            MemberCache.countConstructorLookup();
-            V instance = clazz.getDeclaredConstructor().newInstance();
+            // the constructor comes from the cache of MemberCache.noArgConstructor,
+            // resolved once per class; the instantiation stays here, because
+            // Constructor.newInstance checks access against its caller
+            Constructor<?> constructor = MemberCache.noArgConstructor(clazz);
+            if (constructor == null) {
+                // a cached miss: the lookup throws the NoSuchMethodException of the JDK
+                constructor = clazz.getDeclaredConstructor();
+            }
+            V instance = (V) constructor.newInstance();
             if (injectedVariable != null) {
                 InputStreamLoader.injectVariable(instance, injectedVariable);
             }

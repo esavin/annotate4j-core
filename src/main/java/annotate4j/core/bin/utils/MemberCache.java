@@ -3,6 +3,7 @@ package annotate4j.core.bin.utils;
 import annotate4j.core.bin.annotation.FieldOrder;
 import annotate4j.core.bin.exceptions.ResolveException;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -18,12 +19,13 @@ import java.util.concurrent.atomic.LongAdder;
 /**
  * The reflection caches of the loader (loader performance plan): a result that depends on
  * classes alone — the ordered field array of a class pair, the setter of a field, the
- * setter that accepts an injected value — is resolved once and reused by every further
- * call, for the life of the classes. One policy serves every cache: the key is a
- * {@link Class} object, the entries live in a {@link ClassValue} and die together with
- * the class, an entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, a
- * stored value is never modified, a failure records no entry — and no lookup of this
- * class pins a class or its classloader.
+ * setter that accepts an injected value, the no-argument constructor of a class — is
+ * resolved once and reused by every further call, for the life of the classes. One
+ * policy serves every cache: the key is a {@link Class} object, the entries live in a
+ * {@link ClassValue} and die together with the class, a value is created only by
+ * {@link ConcurrentHashMap#computeIfAbsent} or, where there is no map, by the
+ * {@link ClassValue} itself, a stored value is never modified, a failure records no
+ * entry — and no lookup of this class pins a class or its classloader.
  *
  * <p><b>The ordered fields of a structure class.</b> The array of the {@link Field}s
  * that carry {@link FieldOrder}, ordered by index, of one instance class and its
@@ -67,6 +69,25 @@ import java.util.concurrent.atomic.LongAdder;
  * {@code NoSuchMethodException} for its first lookup. "No suitable setter" is an answer
  * of the cache like any other; an ambiguous one — several incomparable overloads accept
  * the value — is not (issue 27, see "Failures are not cached" below).
+ *
+ * <p><b>The no-argument constructor of a class.</b> The constructor the loader invokes to
+ * create a nested instance — for a nested structure field or a structure-typed container
+ * element — and the one {@code ClassSwitcherImpl.switchClass} invokes to create the
+ * inheritor of a class switch: the constructor the class itself declares that takes no
+ * parameter, whatever its accessibility. It is looked up when a class is met for the
+ * first time — with {@code Class.getDeclaredConstructor()} — and the answer is reused
+ * by every further nested instance, of the same load tree, of a later load, from any
+ * thread. Without the cache the lookup ran for every nested instance of every load and
+ * for every instance of an inheritor.
+ * "The class has no no-argument constructor" is an answer of the cache like any other
+ * and never a failure of the cache: the load and the switch still fail on every
+ * instance, with the exception of the lookup the caller repeats on that path (see
+ * {@link #noArgConstructor}).
+ * The cache returns the {@link Constructor}; it never instantiates — the access check of
+ * {@code Constructor.newInstance} is made against the caller, so the instantiation stays
+ * in the class that makes it today. The {@link Constructor} is shared by every caller of
+ * the cache: nobody modifies it — no {@code setAccessible}, no other change of its
+ * state.
  *
  * <p><b>For how long, and what keeps no class alive.</b> For the life of the class. The
  * entries of the ordered fields live in a {@link ClassValue}: one map per instance
@@ -133,11 +154,23 @@ import java.util.concurrent.atomic.LongAdder;
  * A value class that fails either condition is answered without an entry, by a lookup
  * on every call, and the answer is the same either way: both are rules of lifetime,
  * not errors.
+ * The constructor cache needs no rule of its own: the value of a class is the
+ * constructor that very class declares, so it refers to nothing but the class — a
+ * {@link ClassValue} refers to no class at all, it is the class that holds its values —
+ * and it keeps nothing alive that the class does not keep alive anyway. A hidden class
+ * (JEP 371) owns its value like any other class: the value dies with it and never kept
+ * it.
  *
  * <p><b>Thread safety.</b> The caches may be used from any number of threads at once. An
  * entry is created only by {@link ConcurrentHashMap#computeIfAbsent}, so a key that gets
  * an entry is computed once however many threads ask for it at the same time, and a
- * cached value is never modified after it is stored. A computation that fails stores no
+ * cached value is never modified after it is stored. The constructor cache has no
+ * map: {@link ClassValue} associates one value with a class and returns that value to
+ * every caller. It does not promise a single computation under a race: the threads
+ * that meet a class before its value is associated may each compute it — up to one
+ * computation per racing thread —, and one result is associated and handed to all of
+ * them. The computation is a pure lookup, so a duplicated one costs one lookup of that
+ * class, once, and changes nothing. A computation that fails stores no
  * entry (see "Failures are not cached" below), so a failing key is computed again on
  * every call for it, by every thread that asks for it.
  *
@@ -150,10 +183,11 @@ import java.util.concurrent.atomic.LongAdder;
  * not block each other for good. One part of a chain gets no entries of its own: the
  * superclasses that do not implement an interface asked as the parent class (the third
  * rule of "For how long" above). They are computed inside the entry of the class below,
- * touching no map, every time that entry is computed. The compute functions of the two
- * setter caches ask for no field list and call no other lookup of this class: the
+ * touching no map, every time that entry is computed. The compute functions of the
+ * member caches — the setters, the constructor — ask for no field list and call no
+ * other lookup of this class: the
  * ordered fields are entered by nested {@code computeIfAbsent} calls from a subclass to
- * its superclass, and a lookup of a subclass from inside a setter cache — while another
+ * its superclass, and a lookup of a subclass from inside a member cache — while another
  * thread holds a bin of a superclass — would lock in the reversed order.
  *
  * <p><b>Failures are not cached.</b> A computation that fails — two fields sharing a
@@ -223,6 +257,25 @@ public final class MemberCache {
             };
 
     /**
+     * The no-argument constructor of one class: one value per class ({@link ClassValue}),
+     * computed when the class is met for the first time. An {@link Optional} is the
+     * value because "this class has no no-argument constructor" is an answer in its own
+     * right, cached like any other. There is no map inside this one: the lookup runs in
+     * the computation of the value, which records nothing when it throws — and never
+     * throws, see {@link #computeConstructor}. The computation is a pure lookup, so it
+     * does no harm that several threads which meet a class at the same time may each run
+     * it: {@link ClassValue} associates one of the results and returns it to all of them
+     * (see "Thread safety" in the class comment).
+     */
+    private static final ClassValue<Optional<Constructor<?>>> NO_ARG_CONSTRUCTORS =
+            new ClassValue<>() {
+                @Override
+                protected Optional<Constructor<?>> computeValue(Class<?> clazz) {
+                    return computeConstructor(clazz);
+                }
+            };
+
+    /**
      * Ordered field arrays computed and stored: one increment per computation that stores
      * an entry, so also the number of distinct class pairs the cache holds. A computation
      * that throws is not counted, nor is the part of a chain that gets no entry (the
@@ -281,29 +334,34 @@ public final class MemberCache {
      */
     static final LongAdder injectionSetterRequests = new LongAdder();
     /**
-     * No-argument constructors resolved. A seam of the red commit of task B.3 of the
-     * loader performance plan: it counts every lookup of the constructor that the call
-     * sites run themselves, before the cache exists.
+     * No-argument constructors resolved: one increment per lookup of
+     * {@link #noArgConstructor} that computes the value of a class — a constructor and
+     * a missing constructor alike, since "this class has no no-argument constructor"
+     * is an answer that is cached like any other. A class is resolved when it is met
+     * for the first time; threads that meet a cold class at the same time may resolve
+     * it each, once (see "Thread safety" in the class comment).
      */
     static final LongAdder constructorsComputed = new LongAdder();
     /**
-     * Requests for the no-argument constructor of a class. A seam of the red commit of
-     * task B.3 of the loader performance plan, counted together with
-     * {@link #constructorsComputed}.
+     * Requests for the no-argument constructor of a class: one increment per call of
+     * {@link #noArgConstructor} that passes its argument check, whatever the answer is
+     * — a call that resolves the constructor, one that returns it from the cache and one
+     * that answers {@code null} for a missing constructor count alike. A call rejected
+     * before the cache — a {@code null} argument — does not.
+     *
+     * <p>Why a second counter beside {@link #constructorsComputed}: that one counts the
+     * lookups, and a class is resolved once, by whoever asks for it first — so it can
+     * not tell a site that instantiates a nested structure by itself and never asks the
+     * cache from one that asks; both leave the same number behind. This counter counts
+     * the asks: both sites that instantiate — the loader and the class switcher — ask
+     * the cache for every nested instance, so a warm load resolves nothing and asks all
+     * the same, and the tests pin that with lower bounds on this counter. The increment
+     * is one uncontended {@link LongAdder} increment on the hot path: nothing is
+     * locked, nothing is allocated.
      */
     static final LongAdder constructorRequests = new LongAdder();
 
     private MemberCache() {
-    }
-
-    /**
-     * Temporary seam of the red commit of task B.3 of the loader performance plan: counts
-     * a lookup of the no-argument constructor of a class that a call site runs itself, as
-     * the uncached code does today. The commit that adds the cache removes it.
-     */
-    public static void countConstructorLookup() {
-        constructorsComputed.increment();
-        constructorRequests.increment();
     }
 
     /**
@@ -662,6 +720,70 @@ public final class MemberCache {
             super(resolveException.getMessage(), null, false, false);
             this.resolveException = resolveException;
         }
+    }
+
+    /**
+     * Returns the no-argument constructor of {@code clazz}: the constructor the class
+     * itself declares that takes no parameter, whatever its accessibility — public,
+     * protected, package-private or private — which is exactly what
+     * {@code clazz.getDeclaredConstructor()} answers; {@code null} when the class declares
+     * none. The lookup that {@code GenericLoader.readNestedClassInstance} and
+     * {@code ClassSwitcherImpl.switchClass} ran for every nested instance before the
+     * cache is unchanged and lives here now.
+     *
+     * <p>The constructor is looked up when the class is met for the first time, and the
+     * answer is reused by every further nested instance — the next instance in the same
+     * load tree, a later load, another thread. The cache returns the constructor, it
+     * does not instantiate: the access check of
+     * {@code Constructor.newInstance} is made against the caller, so the instantiation
+     * stays in the class that makes it today. Every call counts in
+     * {@link #constructorRequests}, the calls that resolve and the calls that reuse
+     * alike.
+     *
+     * <p><b>The returned {@link Constructor} is shared.</b> Every caller of the cache
+     * gets the same object for a class, so a caller must not modify it: no
+     * {@code setAccessible}, no other change of its state — a change would reach every
+     * other caller of the cache.
+     *
+     * <p>A missing constructor is a cached answer: {@code null} is returned from the
+     * second call on without a lookup. A caller for which the missing constructor is a
+     * failure repeats the reflective lookup itself on that path, so that the exception
+     * of the JDK — and not one built from the cached answer — reports it.
+     *
+     * <p><b>Nothing fails here.</b> A class without a no-argument constructor is a value
+     * of the cache, not a failure: the computation catches the
+     * {@code NoSuchMethodException} of the lookup and answers an empty {@link Optional},
+     * so the {@link ClassValue} never sees a computation that throws.
+     *
+     * @param clazz the class whose no-argument constructor is returned
+     * @return the no-argument constructor of {@code clazz}, or {@code null} when the
+     *         class declares none
+     * @throws NullPointerException if {@code clazz} is {@code null}; nothing is touched
+     *         then
+     */
+    public static Constructor<?> noArgConstructor(Class<?> clazz) {
+        Objects.requireNonNull(clazz, "clazz must not be null");
+        // the call reached the cache: from here on it is a request, whatever its answer
+        constructorRequests.increment();
+        return NO_ARG_CONSTRUCTORS.get(clazz).orElse(null);
+    }
+
+    /**
+     * Computes the value of one class — the lookup the call sites ran before the
+     * cache, unchanged — and counts it: one increment of
+     * {@link #constructorsComputed}, for a constructor and for a missing constructor
+     * alike. Runs when the class is met for the first time; threads that meet a cold
+     * class at the same time may each run it once.
+     */
+    private static Optional<Constructor<?>> computeConstructor(Class<?> clazz) {
+        Optional<Constructor<?>> constructor;
+        try {
+            constructor = Optional.of(clazz.getDeclaredConstructor());
+        } catch (NoSuchMethodException e) {
+            constructor = Optional.empty();
+        }
+        constructorsComputed.increment();
+        return constructor;
     }
 
     /**

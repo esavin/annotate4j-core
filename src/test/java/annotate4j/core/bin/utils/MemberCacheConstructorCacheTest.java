@@ -14,6 +14,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -55,6 +58,13 @@ import java.util.List;
  * {@code Constructor.newInstance} requires of the caller:
  * {@code PackagePrivateConstructorLoadTest}, in the package of the loader, pins that.
  *
+ * <p>{@link MemberCache#noArgConstructor} is also called directly, for what the loader
+ * can not show: that the lookup answers exactly what {@code Class.getDeclaredConstructor()}
+ * answers — the constructor whatever its accessibility, and nothing for a class without
+ * one, an interface, a primitive or an array class — that it returns the same object on
+ * every call, that a hidden class (JEP 371) gets a value of its own, and that a
+ * {@code null} argument is rejected.
+
  * <p>A concurrent test loads structures from several threads at once, in rounds that
  * {@link RacingRounds} starts with every thread running.
  *
@@ -287,24 +297,33 @@ public class MemberCacheConstructorCacheTest {
     }
 
     /**
-     * Several threads load the same structure at the same time, each structure in a round
-     * of its own, on a cold cache for its nested class: no load fails, every loaded
-     * structure equals the one of a sequential load, and the constructor of every class is
-     * resolved once, however many threads ask for it at once — and asked for once per
-     * nested instance.
+     * Several threads load the same structure at the same time, each structure in a
+     * round of its own, on a cold cache for its nested class: no load fails, every
+     * loaded structure equals the one of a sequential load, every nested instance asks
+     * the cache for its constructor, the race resolves the constructor of a class at
+     * most once per thread — and nothing is resolved once more afterwards.
      *
-     * <p>Three things make the race wide, as in the concurrent tests of the setter caches.
-     * Every round begins with all threads running: {@link RacingRounds} releases a round
-     * only when every thread has arrived and is spinning, and there are four rounds. The
-     * structures are four roots of their own, each with a nested structure of a class of its
-     * own, so the threads meet on four cold classes. And one sequential load of every root
-     * with an empty list, and the instances the threads load, are made before the race: of
-     * the library's work nothing but the constructor of the nested class of a round is cold
-     * when the threads meet. The exact numbers hold in every case for the cache as it is:
-     * a class is resolved once whatever the threads do.
+     * <p>Why "at most once per thread" and not "once": {@link ClassValue} promises
+     * that one value is associated with a class and returned to every caller, not that
+     * the value is computed once. The threads that meet a cold class before its value
+     * is associated may each compute it — one lookup more per racing thread, for that
+     * one class, and one result kept. The computation is a pure lookup, so that costs
+     * nothing but the lookup. Measured with this race: six to eight resolutions for
+     * four classes, on JDK 21 and on JDK 25 alike, never fewer than four. The number is
+     * pinned where it is exact: after the race nothing is resolved any more, and every
+     * nested instance asks exactly once.
+     *
+     * <p>Three things make the race wide, as in the concurrent tests of the setter
+     * caches. Every round begins with all threads running: {@link RacingRounds}
+     * releases a round only when every thread has arrived and is spinning, and there
+     * are four rounds. The structures are four roots of their own, each with a nested
+     * structure of a class of its own, so the threads meet on four cold classes. And
+     * one sequential load of every root with an empty list, and the instances the
+     * threads load, are made before the race: of the library's work nothing but the
+     * constructor of the nested class of a round is cold when the threads meet.
      */
     @Test
-    public void testConcurrentLoadsResolveTheConstructorOnce() throws Exception {
+    public void testConcurrentLoadsResolveEachConstructorOncePerThreadAtMost() throws Exception {
         final int threadCount = RACING_THREADS;
         final int rounds = RACING_ROOTS.size();
 
@@ -331,8 +350,12 @@ public class MemberCacheConstructorCacheTest {
 
         RacingRounds.race(threadCount, rounds, "constructor-cache-", (threadIndex, round) ->
                 load(record, loaded[threadIndex][round]));
-        Assert.assertEquals(MemberCache.constructorsComputed.sum(), (long) rounds,
-                "the constructor must be resolved once per class, however many threads ask for it at once");
+        final long resolvedByRace = MemberCache.constructorsComputed.sum();
+        Assert.assertTrue(resolvedByRace >= rounds,
+                "the constructor of every class must be resolved by the race, at least once: " + resolvedByRace);
+        Assert.assertTrue(resolvedByRace <= (long) threadCount * rounds,
+                "the constructor of a class must be resolved at most once per racing thread: "
+                        + threadCount * rounds + " expected at most, but " + resolvedByRace + " were resolved");
         Assert.assertEquals(MemberCache.constructorRequests.sum(), (long) threadCount * rounds * RACING_ITEMS,
                 "every nested instance of every thread must ask the cache for its constructor");
 
@@ -346,8 +369,121 @@ public class MemberCacheConstructorCacheTest {
                 assertRacing(loaded[threadIndex][round], values);
             }
         }
-        Assert.assertEquals(MemberCache.constructorsComputed.sum(), (long) rounds,
+        Assert.assertEquals(MemberCache.constructorsComputed.sum(), resolvedByRace,
                 "the sequential loads after the race must resolve nothing more");
+    }
+
+    /**
+     * The lookup itself, for what the loader can not show. It answers exactly what
+     * {@code Class.getDeclaredConstructor()} answers: the constructor the class
+     * declares, whatever its accessibility — a private one is found and returned as it
+     * is, nothing is made accessible —, and nothing for a class without one, an
+     * interface, a primitive or an array class. A class is resolved when it is asked
+     * for the first time; every further call returns the same {@link Constructor}.
+     */
+    @Test
+    public void testTheLookupAnswersWhatTheReflectiveLookupAnswers() throws Exception {
+        long before = MemberCache.constructorsComputed.sum();
+        long asked = MemberCache.constructorRequests.sum();
+        Constructor<?> declared = Direct.class.getDeclaredConstructor();
+        Constructor<?> first = MemberCache.noArgConstructor(Direct.class);
+        Assert.assertEquals(first, declared, "the no-argument constructor of the class");
+        Assert.assertNotSame(first, declared,
+                "the cache holds an object of its own: every reflective lookup hands out a new one");
+        Assert.assertSame(MemberCache.noArgConstructor(Direct.class), first,
+                "every further call must return the cached Constructor");
+        Assert.assertSame(MemberCache.noArgConstructor(Direct.class), first,
+                "and the call after that");
+        Assert.assertEquals(MemberCache.constructorsComputed.sum() - before, 1L,
+                "three calls must resolve the constructor once");
+        Assert.assertEquals(MemberCache.constructorRequests.sum() - asked, 3L,
+                "and every call must be a request, the calls that reuse alike");
+
+        Constructor<?> hiddenAway = MemberCache.noArgConstructor(PrivateConstructorNested.class);
+        Assert.assertNotNull(hiddenAway, "a private no-argument constructor is found: the lookup does not care for accessibility");
+        Assert.assertTrue(Modifier.isPrivate(hiddenAway.getModifiers()),
+                "and returned as it is: the cache makes nothing accessible (decision K6)");
+        Assert.assertNotNull(MemberCache.noArgConstructor(AbstractNested.class),
+                "an abstract class has a no-argument constructor all the same — it can not be instantiated, that is all");
+        assertNoConstructor(NoConstructor.class, "a class that declares a constructor with an argument only");
+        assertNoConstructor(RacingStructure.class, "an interface");
+        assertNoConstructor(int.class, "a primitive");
+        assertNoConstructor(int[].class, "an array class");
+    }
+
+    /**
+     * A weak hidden class (JEP 371) gets a value of its own: the lookup does not mistake
+     * it for the class it was defined from — it is another {@code Class} object —, and
+     * resolves its constructor once like that of any other class. The value lives in the
+     * hidden class, so it dies with it; that a weak hidden class is collected with its
+     * value is a matter for a probe, not for a test of this suite.
+     */
+    @Test
+    public void testAHiddenClassGetsAValueOfItsOwn() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(HiddenTemplate.class);
+        Assert.assertTrue(hidden.isHidden(), "precondition: the class must be hidden");
+        Assert.assertNotSame(hidden, HiddenTemplate.class,
+                "precondition: another Class object than the one it was defined from");
+
+        long before = MemberCache.constructorsComputed.sum();
+        long asked = MemberCache.constructorRequests.sum();
+        Constructor<?> constructor = MemberCache.noArgConstructor(hidden);
+        Assert.assertEquals(constructor.getDeclaringClass(), hidden, "the constructor of the hidden class itself");
+        Assert.assertSame(MemberCache.noArgConstructor(hidden), constructor,
+                "every further call must return the cached Constructor of the hidden class");
+        Assert.assertEquals(MemberCache.constructorsComputed.sum() - before, 1L,
+                "two calls must resolve the constructor of the hidden class once");
+        Assert.assertEquals(MemberCache.constructorRequests.sum() - asked, 2L, "and each one is a request");
+        Assert.assertNotSame(constructor, MemberCache.noArgConstructor(HiddenTemplate.class),
+                "the hidden class and the class it was defined from are two classes with two values");
+    }
+
+    /**
+     * A {@code null} argument is rejected before anything is touched, by a check of the
+     * lookup itself: the exact message pins that it is this check that throws, and no
+     * counter moves.
+     */
+    @Test
+    public void testANullArgumentIsRejected() {
+        try {
+            MemberCache.noArgConstructor(null);
+            Assert.fail("a null class must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertEquals(e.getMessage(), "clazz must not be null",
+                    "the message must be the one of the check of the lookup");
+        }
+        Assert.assertEquals(MemberCache.constructorsComputed.sum(), 0L, "no constructor may be resolved");
+        Assert.assertEquals(MemberCache.constructorRequests.sum(), 0L,
+                "a call rejected before the cache must not be counted as a request");
+    }
+
+    /** The reflective lookup of the JDK throws for the class, and the cache answers {@code null}. */
+    private static void assertNoConstructor(Class<?> clazz, String what) {
+        try {
+            clazz.getDeclaredConstructor();
+            Assert.fail("precondition: " + what + " must have no no-argument constructor for the JDK either");
+        } catch (NoSuchMethodException e) {
+            // the answer of the JDK: there is none
+        }
+        Assert.assertNull(MemberCache.noArgConstructor(clazz), "the lookup must answer null for " + what);
+    }
+
+    /**
+     * Defines a weak hidden class (JEP 371) from the class file of {@code template}, a
+     * nested class of this test: a class of its own that reports the loader of this test
+     * as its loader, but is kept alive by nothing but the references to it. It is
+     * defined without {@code NESTMATE} from a class file without a static initializer,
+     * which is what makes it weak: the VM may unload it as soon as nothing refers to it.
+     */
+    private static Class<?> defineWeakHiddenClass(Class<?> template) throws IllegalAccessException {
+        String resource = template.getName().replace('.', '/') + ".class";
+        byte[] bytes;
+        try (InputStream in = template.getClassLoader().getResourceAsStream(resource)) {
+            bytes = in.readAllBytes();
+        } catch (IOException e) {
+            throw new AssertionError("the class file of " + template.getName(), e);
+        }
+        return MethodHandles.lookup().defineHiddenClass(bytes, true).lookupClass();
     }
 
     /** The counter of a racing root counts its values, and its list holds one item per value, each with its number. */
@@ -818,6 +954,20 @@ public class MemberCacheConstructorCacheTest {
         public void setValue(int value) {
             this.value = value;
         }
+    }
+
+    /**
+     * A class of its own for the direct calls of the lookup: no load instantiates it, so
+     * its constructor is resolved by the test that asks for it and by nothing else.
+     */
+    public static class Direct {
+    }
+
+    /**
+     * The template of the hidden class of the hidden-class test: the hidden class is
+     * defined from its class file. Asked for by that test alone.
+     */
+    public static class HiddenTemplate {
     }
 
     /** What the roots of the concurrent test have in common: a counter and its sized list of nested items. */
