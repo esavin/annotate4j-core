@@ -389,9 +389,12 @@ public class MemberCacheCountersTest {
      * walk up the hierarchy never meets the parent and ends at {@code Object}. The whole
      * chain is ordered, and the check of the parent is not repeated inside the walk: asked
      * for the superclass of the class, with the interface as the parent, it would reject a
-     * pair the caller never asked for. Exactly the classes below {@code Object} get an
-     * entry — {@code Object} declares no field, so no entry keyed by the interface lands in
-     * the map of {@code Object}.
+     * pair the caller never asked for. Only the classes of the chain that implement the
+     * interface get an entry: nothing keyed by the interface may sit in the map of a class
+     * that does not implement it — from there a younger interface would pin its class
+     * loader — nor in the map of {@code Object}, which declares no field. The classes
+     * without an entry are still examined for the asked entry: their fields belong to the
+     * answer.
      */
     @Test
     public void testInterfaceParentOutsideTheSuperclassChainOrdersTheWholeChain() {
@@ -401,10 +404,11 @@ public class MemberCacheCountersTest {
         // an interface only its superclass implements
         Assert.assertEquals(fieldNames(MemberCache.orderedFields(ContractChild.class, Contract.class)),
                 new String[]{"child", "base"}, "the whole chain below an interface inherited from the superclass");
-        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 4L,
-                "two entries per interface parent — the asked class and its superclass — and none for the level of Object");
+        Assert.assertEquals(MemberCache.fieldsComputed.sum(), 3L,
+                "one entry per class of the chain that implements the interface — the asked class alone for OwnContract, "
+                        + "both classes for Contract — and none for a class that does not implement it or for the level of Object");
         Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 4L,
-                "the one declared field of each of the two classes, once per interface parent");
+                "the one declared field of each of the two classes, once per interface parent, stored or not");
         Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "both declared fields carry @FieldOrder");
     }
 
