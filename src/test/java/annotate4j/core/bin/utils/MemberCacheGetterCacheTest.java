@@ -13,6 +13,13 @@ import org.testng.annotations.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +54,12 @@ import java.util.Map;
  * {@code Method.invoke} requires of the caller — by
  * {@code PackagePrivateGetterDumpTest}, a test in the package of the dumper.
  *
+ * <p>{@link MemberCache#getter} is also called directly, for what the dumper never
+ * asks: one and the same {@code Field} asked for two sibling classes, three {@code Field}
+ * objects of one declaration, a missing getter, a field that does not belong to the
+ * target class, a target class that never dies with a field of its own hierarchy and
+ * {@code null} arguments.
+ *
  * <p>A concurrent test dumps structures from several threads at once, in rounds that
  * {@link RacingRounds} starts with every thread running.
  *
@@ -55,8 +68,9 @@ import java.util.Map;
 public class MemberCacheGetterCacheTest {
 
     /**
-     * The (runtime class, field) pairs one dump of a {@link Record} meets: one per field
-     * of the record — seventeen — and the one of {@link Nested}.
+     * The (runtime class, field) pairs one dump of the {@link Record} of
+     * {@link #record()} meets: one per field of the record — seventeen — and the one of
+     * {@link CountedNested}, the class of its nested value.
      */
     private static final long RECORD_PAIRS = 18L;
     /**
@@ -111,7 +125,9 @@ public class MemberCacheGetterCacheTest {
      */
     @Test
     public void testThousandDumpsOfEveryFieldKindComputeTheGetterOnce() throws Exception {
-        Record record = record();
+        // the nested value is of a class of its own, so that its pair is cold for this
+        // test alone: the other tests nest a plain Nested
+        Record record = record(new Record(), new CountedNested());
         // the warm-up dump on the cold cache
         byte[] expected = dump(record);
         Assert.assertEquals(expected.length, RECORD_BYTES, "precondition: every field of the record is written");
@@ -221,12 +237,15 @@ public class MemberCacheGetterCacheTest {
     /**
      * A structure with a field of every kind the dumper reads round-trips:
      * {@code load(dump(x))} reproduces {@code x}, through the getter cache on the way
-     * out and the setter cache on the way back.
+     * out and the setter cache on the way back. The structure is a
+     * {@link LoadedRecord}, a subclass of the record of the counter test: the same
+     * fields, another runtime class, so the dump brings no pair of that test into the
+     * cache.
      */
     @Test
     public void testAStructureWithEveryFieldKindRoundTrips() throws Exception {
-        Record record = record();
-        Record loaded = load(dump(record), new Record());
+        Record record = record(new LoadedRecord(), new Nested());
+        Record loaded = load(dump(record), new LoadedRecord());
         assertRecord(loaded, record);
     }
 
@@ -293,6 +312,210 @@ public class MemberCacheGetterCacheTest {
         }
         Assert.assertEquals(MemberCache.gettersComputed.sum(), RACING_PAIRS_PER_SUBCLASS * rounds,
                 "the sequential dumps after the race must compute nothing more");
+    }
+
+    /**
+     * The same through the lookup itself: both siblings are asked for one and the same
+     * {@code Field} object — the ordered fields hand it to both — and each gets the
+     * public getter of its own class back, the same {@code Method} object on every call.
+     */
+    @Test
+    public void testTheRuntimeClassIsPartOfTheKeyOfTheLookup() throws Exception {
+        Field inherited = FieldsBuilder.buildFields(new KeyLeft(), null)[0];
+        Assert.assertEquals(inherited.getName(), "value", "precondition: the inherited field");
+        Assert.assertSame(inherited, FieldsBuilder.buildFields(new KeyRight(), null)[0],
+                "precondition: the ordered fields hand the same Field object to both siblings");
+
+        Method left = MemberCache.getter(KeyLeft.class, inherited);
+        Method right = MemberCache.getter(KeyRight.class, inherited);
+        Assert.assertNotSame(left, right, "each sibling class must get a getter of its own");
+        Assert.assertEquals(left.getDeclaringClass(), KeyLeft.class, "the getter of the first sibling");
+        Assert.assertEquals(right.getDeclaringClass(), KeyRight.class, "the getter of the second sibling");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 2L,
+                "one computation per sibling class for the one inherited field");
+
+        Assert.assertSame(left, MemberCache.getter(KeyLeft.class, inherited),
+                "every further call must return the cached Method of the pair");
+        Assert.assertSame(right, MemberCache.getter(KeyRight.class, inherited),
+                "every further call must return the cached Method of the pair");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 2L, "a warm pair is not computed again");
+        Assert.assertEquals(MemberCache.getterRequests.sum(), 4L, "and every call was a request");
+    }
+
+    /**
+     * The key of a pair is the declaration, not the {@link Field} object: every lookup
+     * of a declared field hands out a new {@code Field} object, and {@code Field}
+     * compares by declaring class, name and type, so three objects of one field are one
+     * key — one computation, one {@link Method}.
+     */
+    @Test
+    public void testFieldObjectsOfOneDeclarationAreOneKey() throws Exception {
+        Field first = DeclaredOnce.class.getDeclaredField("value");
+        Field second = DeclaredOnce.class.getDeclaredField("value");
+        Field third = DeclaredOnce.class.getDeclaredField("value");
+        Assert.assertNotSame(first, second, "precondition: every lookup of a declared field hands out a new object");
+        Assert.assertEquals(first, second, "precondition: a Field compares by declaring class, name and type");
+
+        Method getter = MemberCache.getter(DeclaredOnce.class, first);
+        Assert.assertEquals(getter.getName(), "getValue", "the getter of the field");
+        Assert.assertSame(getter, MemberCache.getter(DeclaredOnce.class, second),
+                "another Field object of the same declaration is the same key");
+        Assert.assertSame(getter, MemberCache.getter(DeclaredOnce.class, third),
+                "a third Field object of the same declaration is the same key");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 1L,
+                "three Field objects of one declaration cost one computation");
+    }
+
+    /**
+     * "No getter" is an answer of the cache like any other: {@code null} is returned
+     * from the first call on, at the price of one lookup for the pair.
+     */
+    @Test
+    public void testAMissingGetterIsAnsweredFromTheCache() throws Exception {
+        Field field = NoGetter.class.getDeclaredField("value");
+        for (int call = 1; call <= 3; call++) {
+            Assert.assertNull(MemberCache.getter(NoGetter.class, field),
+                    "call " + call + ": the class has no getter for the field");
+        }
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 1L,
+                "the missing getter must be looked up once and answered from the cache afterwards");
+        Assert.assertEquals(MemberCache.getterRequests.sum(), 3L, "and every call was a request");
+    }
+
+    /**
+     * A field that does not belong to the target class is rejected before anything is
+     * touched. This is the first rule of the getter cache: the entry of a field lives in
+     * the map of the target class, and stored in the map of a class that never dies —
+     * {@code String}, {@code Object}, a primitive — a foreign field would keep the class
+     * that declares it, and that class's class loader, alive forever. On the paths of
+     * the library the field always comes from the ordered fields of the very instance, so
+     * the check never fires there; it is asked for directly here.
+     */
+    @Test
+    public void testAForeignFieldIsRejectedBeforeTheCache() throws Exception {
+        Field name = Record.class.getDeclaredField("name");
+        Assert.assertEquals(foreignFieldMessage(String.class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of java.lang.String",
+                "a field of an unrelated class asked for String");
+        Assert.assertEquals(foreignFieldMessage(Nested.class, Record.class.getDeclaredField("nested")),
+                "declaring class " + Record.class.getName() + " of field 'nested' is not an ancestor of "
+                        + Nested.class.getName(),
+                "a field of a class that is no ancestor of the target");
+        Assert.assertEquals(foreignFieldMessage(IntField.class, ByteField.class.getDeclaredField("value")),
+                "declaring class " + ByteField.class.getName() + " of field 'value' is not an ancestor of "
+                        + IntField.class.getName(),
+                "a field of a class that is no ancestor of the target, by an identical name and type");
+        Assert.assertEquals(foreignFieldMessage(int.class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of int",
+                "a primitive as the target");
+        Assert.assertEquals(foreignFieldMessage(String[].class, name),
+                "declaring class " + Record.class.getName() + " of field 'name' is not an ancestor of "
+                        + "[Ljava.lang.String;",
+                "an array class as the target");
+        Assert.assertEquals(MemberCache.getterRequests.sum(), 0L,
+                "a call rejected before the cache must not be counted as a request");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 0L, "no getter may be computed");
+    }
+
+    /**
+     * A target class that never dies gets an entry only for a field of its own
+     * hierarchy: asked for a field an ancestor declares, {@code ArrayList} answers from
+     * its own map, and the entry refers to two classes of the JDK and nothing else.
+     */
+    @Test
+    public void testATargetThatNeverDiesCachesAFieldOfItsOwnHierarchy() throws Exception {
+        Field modCount = AbstractList.class.getDeclaredField("modCount");
+        for (int call = 1; call <= 3; call++) {
+            Assert.assertNull(MemberCache.getter(ArrayList.class, modCount),
+                    "call " + call + ": ArrayList has no public getter for modCount");
+        }
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 1L,
+                "the JDK target holds the entry in its own map: one lookup in total");
+    }
+
+    /**
+     * A weak hidden class (JEP 371) as the target gets a map of its own: the lookup
+     * does not mistake it for the class it was defined from — it is another
+     * {@code Class} object —, and resolves the getter of its field once like that of any
+     * other class. The map lives in the hidden class, so it dies with it; that a weak
+     * hidden class is collected with its map is a matter for a probe, not for a test of
+     * this suite.
+     */
+    @Test
+    public void testAHiddenClassGetsAMapOfItsOwn() throws Exception {
+        Class<?> hidden = defineWeakHiddenClass(HiddenTemplate.class);
+        Assert.assertTrue(hidden.isHidden(), "precondition: the class must be hidden");
+        Assert.assertNotSame(hidden, HiddenTemplate.class,
+                "precondition: another Class object than the one it was defined from");
+        Field value = hidden.getDeclaredField("value");
+        Assert.assertSame(value.getDeclaringClass(), hidden, "precondition: the field of the hidden class itself");
+
+        long before = MemberCache.gettersComputed.sum();
+        long asked = MemberCache.getterRequests.sum();
+        Method getter = MemberCache.getter(hidden, value);
+        Assert.assertEquals(getter.getDeclaringClass(), hidden, "the getter of the hidden class itself");
+        Assert.assertSame(MemberCache.getter(hidden, value), getter,
+                "every further call must return the cached Method of the pair");
+        Assert.assertEquals(MemberCache.gettersComputed.sum() - before, 1L,
+                "two calls must resolve the getter of the hidden class once");
+        Assert.assertEquals(MemberCache.getterRequests.sum() - asked, 2L, "and each one is a request");
+    }
+
+    /**
+     * Both {@code null} arguments are rejected before anything is touched, by a check of
+     * the lookup itself: the exact message pins that it is this check that throws.
+     */
+    @Test
+    public void testNullArgumentsAreRejected() throws Exception {
+        try {
+            MemberCache.getter(null, Record.class.getDeclaredField("name"));
+            Assert.fail("a null target must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertEquals(e.getMessage(), "target must not be null",
+                    "the message must be the one of the check of the lookup");
+        }
+        try {
+            MemberCache.getter(Record.class, null);
+            Assert.fail("a null field must be rejected");
+        } catch (NullPointerException e) {
+            Assert.assertEquals(e.getMessage(), "field must not be null",
+                    "the message must be the one of the check of the lookup");
+        }
+        Assert.assertEquals(MemberCache.getterRequests.sum(), 0L,
+                "a call rejected before the cache must not be counted as a request");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 0L, "no getter may be computed");
+    }
+
+    /**
+     * The message of the rejection of a field that does not belong to the target; fails
+     * when the call is answered instead of rejected.
+     */
+    private static String foreignFieldMessage(Class<?> target, Field field) {
+        try {
+            MemberCache.getter(target, field);
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("the field " + field.getName() + " of " + field.getDeclaringClass().getName()
+                + " does not belong to " + target.getName() + ": the lookup must reject it before anything is touched");
+    }
+
+    /**
+     * Defines a weak hidden class (JEP 371) from the class file of {@code template}, a
+     * nested class of this test: a class of its own that reports the loader of this test
+     * as its loader, but is kept alive by nothing but the references to it. It is
+     * defined without {@code NESTMATE} from a class file without a static initializer,
+     * which is what makes it weak: the VM may unload it as soon as nothing refers to it.
+     */
+    private static Class<?> defineWeakHiddenClass(Class<?> template) throws IllegalAccessException {
+        String resource = template.getName().replace('.', '/') + ".class";
+        byte[] bytes;
+        try (InputStream in = template.getClassLoader().getResourceAsStream(resource)) {
+            bytes = in.readAllBytes();
+        } catch (IOException e) {
+            throw new AssertionError("the class file of " + template.getName(), e);
+        }
+        return MethodHandles.lookup().defineHiddenClass(bytes, true).lookupClass();
     }
 
     /**
@@ -400,11 +623,11 @@ public class MemberCacheGetterCacheTest {
     }
 
     /**
-     * A {@link Record} with a value in every field. The counter field counts the
-     * elements of the list it sizes.
+     * Fills {@code record} with a value in every field, {@code nested} as the nested
+     * value, and returns it. The counter field counts the elements of the list it
+     * sizes.
      */
-    private static Record record() {
-        Record record = new Record();
+    private static <T extends Record> T record(T record, Nested nested) {
         record.setByteValue((byte) 1);
         record.setShortValue((short) 2);
         record.setIntValue(3);
@@ -419,7 +642,6 @@ public class MemberCacheGetterCacheTest {
         record.setBoxes(new Long[]{14L, 15L});
         record.setItems(List.of(16, 17));
         record.setPairs(Map.of("key", 18));
-        Nested nested = new Nested();
         nested.setValue(19);
         record.setNested(nested);
         record.setCount(1);
@@ -446,8 +668,9 @@ public class MemberCacheGetterCacheTest {
 
     /**
      * A record with a field of every kind the dumper reads. Its pairs — and the one of
-     * {@link Nested} — belong to {@link #testThousandDumpsOfEveryFieldKindComputeTheGetterOnce}
-     * and to {@link #testAStructureWithEveryFieldKindRoundTrips}.
+     * {@link CountedNested} — belong to
+     * {@link #testThousandDumpsOfEveryFieldKindComputeTheGetterOnce};
+     * {@link #testAStructureWithEveryFieldKindRoundTrips} dumps a {@link LoadedRecord}.
      */
     public static class Record {
         @FieldOrder(index = 1)
@@ -632,6 +855,13 @@ public class MemberCacheGetterCacheTest {
         }
     }
 
+    /**
+     * The record of the round-trip test: the same fields as {@link Record}, another
+     * runtime class, so that the pairs of the record stay cold for the counter test.
+     */
+    public static class LoadedRecord extends Record {
+    }
+
     /** The nested structure of {@link Record}: one number. */
     public static class Nested {
         @FieldOrder(index = 1)
@@ -646,10 +876,69 @@ public class MemberCacheGetterCacheTest {
         }
     }
 
+    /**
+     * The class of the nested value of {@link #record()}: the same field, another
+     * runtime class, so the pair of the nested value belongs to the counter test alone.
+     */
+    public static class CountedNested extends Nested {
+    }
+
     /** A structure whose only ordered field has no getter. Its pair belongs to {@link #testAMissingGetterIsResolvedOnceAndFailsEveryDump}. */
     public static class WithoutGetter {
         @FieldOrder(index = 1)
         private int value;
+    }
+
+    /** Declares the field the two key siblings inherit. */
+    public static class KeyBase {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+    }
+
+    /** The first class of the key test: its own getter for the inherited field. */
+    public static class KeyLeft extends KeyBase {
+        @Override
+        public int getValue() {
+            return super.getValue();
+        }
+    }
+
+    /** The second class of the key test: another getter for the same inherited field. */
+    public static class KeyRight extends KeyBase {
+        @Override
+        public int getValue() {
+            return super.getValue();
+        }
+    }
+
+    /** Declares the field whose three {@code Field} objects the key test asks for; the dumper never reads it. */
+    public static class DeclaredOnce {
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+    }
+
+    /** A class without a getter for its only field; asked for directly. */
+    public static class NoGetter {
+        private int value;
+    }
+
+    /**
+     * The template of the hidden class of the hidden-class test: the hidden class is
+     * defined from its class file. Asked for by that test alone.
+     */
+    public static class HiddenTemplate {
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
     }
 
     /** A structure with one {@code byte} field: only {@code writeByte} asks for its getter. */

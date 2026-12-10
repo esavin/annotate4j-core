@@ -117,6 +117,17 @@ import java.util.Map;
  * for, so prefixed fields round-trip; on numeric scalar fields and primitive numeric
  * arrays neither side processes the annotations.
  *
+ * <p>Getters (loader performance plan, stage B): the value of a field is read through
+ * the public JavaBean getter of the field, resolved against the runtime class of the
+ * instance once per (runtime class, field) pair by {@code MemberCache.getter(Class,
+ * Field)} and reused by every further dump — by the writers of every field kind and by
+ * the size check of a sized container, which reads the value before its writer does.
+ * The getter of a counter field is looked up by its name and is not cached. The
+ * invocation stays in this builder: {@code Method.invoke} checks access against its
+ * caller, so a public getter of a class that only the package of this builder can
+ * access is invocable here and nowhere else. A missing getter fails every dump with the
+ * exception of a repeated lookup as its cause.
+ *
  * @author Eugene Savin
  */
 public class OutputStreamBuilder implements DumpBuilder, Cloneable {
@@ -294,8 +305,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeByte(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Byte b = (Byte) m.invoke(instance);
         if (b == null) {
             // issue 12: reject before writing instead of an unwrapped NullPointerException
@@ -308,8 +318,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeShort(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Short b = (Short) m.invoke(instance);
         if (b == null) {
             // issue 12: reject before writing instead of an unwrapped NullPointerException
@@ -323,8 +332,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeLong(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Long l = (Long) m.invoke(instance);
         if (l == null) {
             // issue 12: reject before writing instead of an unwrapped NullPointerException
@@ -338,8 +346,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private void writeInt(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Integer i = (Integer) m.invoke(instance);
         if (i == null) {
             // issue 12: reject before writing instead of an unwrapped NullPointerException
@@ -355,8 +362,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
         Class fieldType = f.getType();
         if (fieldType.equals(String.class)) {
-            MemberCache.countGetterLookup();
-            Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+            Method m = getterOf(f);
             String s = (String) m.invoke(instance);
             if (s == null) {
                 // issue 12: reject before the prefix, the value and the postfix
@@ -603,8 +609,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
             // until-EOF containers have no declared size: the whole container is written
             return;
         }
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Object value = m.invoke(instance);
         if (value == null) {
             // a null container is rejected by the field writer (the issue-12 null
@@ -725,8 +730,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private boolean writeList(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         List l = (List) m.invoke(instance);
         if (l == null) {
             // issue 12: a null container is rejected before its first byte, not written
@@ -768,8 +772,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
 
     private boolean writeMap(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Map map = (Map) m.invoke(instance);
         if (map == null) {
             // issue 12: a null container is rejected before its first byte, not written
@@ -922,8 +925,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      */
     private boolean writeObjectArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Object array = m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte
@@ -937,8 +939,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     }
 
     private boolean writeStringArray(Field f) throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, IOException, FieldWriteException {
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         String[] array = (String[]) m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte instead of an
@@ -968,8 +969,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeByteArray(Field f) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         byte[] array = (byte[]) m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte instead of an
@@ -986,8 +986,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeShortArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         short[] array = (short[]) m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte instead of an
@@ -1007,8 +1006,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeIntArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         int[] array = (int[]) m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte instead of an
@@ -1028,8 +1026,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
     private boolean writeLongArray(Field f, boolean bigEndian) throws NoSuchMethodException,
             IllegalAccessException, InvocationTargetException, IOException, FieldWriteException {
 
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         long[] array = (long[]) m.invoke(instance);
         if (array == null) {
             // issue 12: a null container is rejected before its first byte instead of an
@@ -1069,8 +1066,7 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
                     + " byte/short/int/long (primitive or boxed), String, List/Map/array"
                     + " containers and nested structures with @FieldOrder fields");
         }
-        MemberCache.countGetterLookup();
-        Method m = ReflectionHelper.getGetter(instance.getClass(), f);
+        Method m = getterOf(f);
         Object obj = m.invoke(instance);
         if (obj == null) {
             // issue 12: a null nested structure is rejected before the prefix, the value
@@ -1118,6 +1114,45 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
         return FieldsBuilder.buildFields(obj, new Object()).length > 0;
     }
 
+
+    /**
+     * The getter of the field on the runtime class of the instance, for every write that
+     * reads the value of a field through the getter of that field: a number, a
+     * {@code String}, an array, a list, a map, a nested structure, and the value of a
+     * sized container, which {@link #checkContainerSize(Field)} reads before its writer
+     * does. The getter comes from the cache of
+     * {@link MemberCache#getter(Class, Field)}, resolved once per (runtime class, field)
+     * pair; before the cache each of these fifteen sites looked it up again — and built
+     * the name {@code getX} — for every value.
+     *
+     * <p>Not through here: the getter of a counter field, which
+     * {@link #getSkipBytes(Field)} and
+     * {@link #getExpectedContainerSize(Field, ContainerSize)} look up by its name, with
+     * no {@code Field} in hand.
+     *
+     * <p>A missing getter must fail the dump exactly as the lookup of every single write
+     * did before the cache: the {@code FieldWriteException} of {@link #dump(Object)}
+     * gets the genuine {@code NoSuchMethodException} of the JDK as its cause, not an
+     * exception built from the cached answer. The cache answers {@code null} only when
+     * the reflective lookup throws, so on a cached miss the lookup runs once more and
+     * its exception reaches the {@code catch} of the dump.
+     *
+     * <p>Only the lookup lives here. {@code invoke} stays at the sites that call this
+     * method, in this class: {@code Method.invoke} checks access against its caller.
+     *
+     * @param f the field whose value is read
+     * @return the getter of the field on the runtime class of the instance
+     * @throws NoSuchMethodException the exception of the reflective lookup, when the
+     *         runtime class has no getter for the field
+     */
+    private Method getterOf(Field f) throws NoSuchMethodException {
+        Method getter = MemberCache.getter(instance.getClass(), f);
+        if (getter == null) {
+            // a cached miss: the lookup throws the NoSuchMethodException of the JDK
+            getter = ReflectionHelper.getGetter(instance.getClass(), f);
+        }
+        return getter;
+    }
 
     /**
      * The dotted path of {@code f} within the root object being dumped (issue 12): the

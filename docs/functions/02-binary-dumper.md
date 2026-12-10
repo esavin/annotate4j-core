@@ -110,11 +110,15 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/DumpBuilder.java - `void dump(Object obj) throws FieldWriteException`
 - src/main/java/annotate4j/core/bin/dump/exceptions/FieldWriteException.java - write failure
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field array (shared with the loader)
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - the cache of the getters of the fields: resolved once per (runtime class, field) pair (with the other reflection caches of the loader)
 - src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the validator (issue 16), and the unsigned reading of counter values shared with the loader (u1 for a `byte` counter, u2 for a `short` counter)
 - src/main/java/annotate4j/core/bin/annotation/LittleEndian.java - little-endian byte order marker for numeric fields
 - src/main/java/annotate4j/core/annotation/FieldPrefix.java - prefix metadata
 - src/main/java/annotate4j/core/annotation/FieldPostfix.java - postfix metadata
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter lookup
+- src/test/java/annotate4j/core/bin/utils/MemberCacheGetterCacheTest.java - TestNG test: the getter of a field is resolved once per (runtime class, field) pair — a thousand dumps of a structure with a field of every kind, each of the fifteen sites with a field kind of its own, three racing structures dumped by four threads — every site asks the cache for every value it reads, a missing getter is resolved once and fails every dump, a structure with a field of every kind round-trips, and the lookup itself rejects a field that does not belong to the target class and gives a hidden class (JEP 371) a map of its own
+- src/test/java/annotate4j/core/tests/dump/GetterCacheMissingGetterTest.java - TestNG test: a missing getter fails each of the fifteen failure paths of the dumper with the same message and the genuine `NoSuchMethodException` cause — thrown by the lookup itself, a distinct object per dump
+- src/test/java/annotate4j/core/bin/dump/PackagePrivateGetterDumpTest.java - TestNG test: the invocation of a getter stays in the package of the dumper — a public getter declared by a package-private class of `annotate4j.core.bin.dump` is invoked by every write that reads a value, which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: the builder rejects a `null` stream in the constructor
 - src/test/java/annotate4j/core/tests/roundtrip/ListElementHookRoundTripTest.java - TestNG test: a two-slot entry (the constant-pool model) occupies two positions through `addListElement` / `writeListElement`, sized and until-EOF alike, and round-trips; the plain dumper rejects the placeholder
 - src/test/java/annotate4j/core/tests/dump/ShortCounterContainerSizeDumpTest.java - TestNG test: the expected size of a container, a sized string or a `SkipBytes` padding sized by a `short` counter is the unsigned short (u2) the loader reads — 32768..65535 elements round-trip, the boundary `(short) -1` = 65535 — while a `byte` counter stays an unsigned byte and a negative `int` counter stays an error
@@ -284,9 +288,18 @@ written in the byte order of the container field instead of going through a clon
 without the field context. The flag does
 not apply to `writeByte(Field f)` (single byte, no order) or `writeByteArray(Field f)`. The
 getter-less `writeNumber()`/`writeInt()`/`writeShort()`/`writeLong()` path
-used when `dump` receives a bare `Number` is likewise always big-endian. Values are read through
-JavaBean getters (`ReflectionHelper.getGetter(instance.getClass(), f)`), so a public getter is
-required for every ordered field.
+used when `dump` receives a bare `Number` is likewise always big-endian. Values are read
+through JavaBean getters (`getX`), so a public getter is
+required for every ordered field. Each getter is resolved against the runtime class of the
+instance once per (runtime class, field) pair by `MemberCache.getter(Class, Field)`
+(loader performance plan, stage B) and reused by every further dump — by the writer of
+every field kind, and by `checkContainerSize` for a sized container, which reads the
+value before the writer does. Before the cache the fifteen call sites ran
+`ReflectionHelper.getGetter(instance.getClass(), f)` — `Class.getMethod` and the building
+of the name — for every value. The invocation of the getter stays in `OutputStreamBuilder`,
+which the access check of `Method.invoke` requires of the caller. Two lookups are not
+(class, field) lookups and stay as they were: the getter of a counter field, looked up by
+its name in `getSkipBytes(Field f)` and `getExpectedContainerSize(Field f, ContainerSize cs)`.
 
 Cloning (`OutputStreamBuilder.clone()`): every nested value (a nested structure field, a
 list/map/object-array element) is written by a child builder created via `clone()` over the
@@ -302,7 +315,10 @@ Error handling: `dump(Object)` never swallows a write failure. Every `IOExceptio
 stream or from `writeNumber()`), every `NoSuchMethodException`/`IllegalAccessException` from the
 getter lookup and every `InvocationTargetException` thrown by a getter is rethrown as
 `FieldWriteException` with the original exception as its cause, so a failed dump always aborts
-with an exception instead of producing a silently truncated stream.
+with an exception instead of producing a silently truncated stream. A missing getter fails
+every dump the same way with the getter cache too: "there is no getter" is a cached answer,
+and on that path the lookup runs once more, so the cause is the `NoSuchMethodException` the
+JDK itself throws — `Cannot find getter for <field> in class <class>`.
 
 Null contract (issue 12): null has no stream representation — the loader has no presence
 encoding — so `dump` rejects every null with a `FieldWriteException` before any byte of the
@@ -320,5 +336,5 @@ inert — one uniform documented contract for every field kind; the attributes a
 API compatibility.
 
 ---
-*Last updated: 2026-12-06*
+*Last updated: 2026-12-11*
 *Areas: annotate4j-core, annotate4j.core.bin.dump*

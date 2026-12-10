@@ -122,13 +122,14 @@ computes the array once per (instance class, parent class) pair (next component)
 **Purpose:** resolve by reflection once what depends on classes alone and reuse it for the
 life of the classes; the home of the reflection caches of the loader performance plan
 (stage A: the ordered field arrays; stage B: the setters of the fields and of the injected
-values and the no-argument constructors).
+values, the no-argument constructors and, for the dumper, the getters of the fields).
 **API / Interface:**
 ```java
 public static Field[] orderedFields(Class<?> instanceClass, Class<?> parentClass)
 public static Method setter(Class<?> target, Field field)
 public static Method injectionSetter(Class<?> receiver, String fieldName, Class<?> valueClass)
 public static Constructor<?> noArgConstructor(Class<?> clazz)
+public static Method getter(Class<?> target, Field field)
 ```
 **Ordered field arrays.** A `ClassValue<ConcurrentHashMap<Class<?>, Field[]>>`: one map per
 instance class, keyed by the parent class (`Object` when there is no parent). An entry lives as long
@@ -197,8 +198,9 @@ declare its fields. Three rules of the cache keep that true:
   exactly as before the cache; a parent that fails it touches nothing.
 - **Counters.** The package-private static counters `fieldsComputed`,
   `declaredFieldsExamined`, `unorderedFieldsExamined`, `settersComputed`,
-  `injectionSettersComputed`, `constructorsComputed`, `setterRequests`,
-  `injectionSetterRequests` and `constructorRequests` (reset by `resetCounters()`) are
+  `injectionSettersComputed`, `constructorsComputed`, `gettersComputed`,
+  `setterRequests`, `injectionSetterRequests`, `constructorRequests` and
+  `getterRequests` (reset by `resetCounters()`) are
   read by the tests and the audit of the plan; nothing in the library
   resets them. `fieldsComputed` counts the computations that stored an entry — so also the
   distinct class pairs the cache holds; a computation that throws is not counted, nor is the
@@ -209,15 +211,17 @@ declare its fields. Three rules of the cache keep that true:
   `constructorsComputed` counts the computations of the constructor cache, for a
   constructor and for a missing constructor alike; threads that meet a cold class at the
   same time may compute it each, once (see the constructor cache below).
-  `setterRequests`, `injectionSetterRequests` and `constructorRequests` count the calls
-  of the three member lookups: one
+  `gettersComputed` counts the computations of the getter cache, for a getter and for a
+  missing getter alike.
+  `setterRequests`, `injectionSetterRequests`, `constructorRequests` and `getterRequests`
+  count the calls of the four member lookups: one
   increment per call that passes its argument checks, whatever the answer — computed,
   returned from the cache, answered without an entry or thrown as an ambiguity. The two
   kinds of counters exist because the counters of the computations can not see a caller that
   resolves a member by itself and never asks the cache — the key is still computed once, by
   whoever asks for it first —, while the counters of the requests can: every site of the
-  loader and of the class switcher asks the cache for every value and for every nested
-  instance, so a warm load computes nothing and asks all the
+  loader, of the class switcher and of the dumper asks the cache for every value and for
+  every nested instance, so a warm load or dump computes nothing and asks all the
   same, and the tests pin that by lower bounds on the request counters. A call rejected
   before the cache (`null` arguments, a field that does not belong to the target class)
   moves no counter.
@@ -243,7 +247,8 @@ declare its fields. Three rules of the cache keep that true:
     not invocable on an instance of the other.
   - *A field belongs to the class it is asked for.* `setter` rejects a `Field` whose
     declaring class is neither a superclass nor an interface of the target class before
-    anything is touched (`IllegalArgumentException`); on every path of the library the
+    anything is touched (`IllegalArgumentException`; the getter cache below applies the
+    same check); on every path of the library the
     field comes from the ordered fields of the very instance. An entry of a foreign field
     in the map of a class that never dies would pin the class that declares it, and that
     class's class loader.
@@ -327,6 +332,43 @@ declare its fields. Three rules of the cache keep that true:
     thread, for that one class —, and one result is kept. The computation is a pure
     lookup, so a duplicated one changes nothing; the concurrency test of the plan pins
     at most one computation per racing thread and none after the race.
+- **The getter of a field.** `getter(target, field)` returns the public method named
+  after the field (`getX`, built by `ReflectionHelper.getGetterName`) without parameters,
+  resolved against `target` — the runtime class of the instance — or `null` when there
+  is none. Before the cache the fifteen call sites of `OutputStreamBuilder` ran
+  `Class.getMethod` — and built the name — for every value they read; now
+  `OutputStreamBuilder.getterOf(Field)` is the one place that resolves a getter by the
+  `Field` of the value, and all fifteen sites go through it: the writers of a number, of
+  a `String`, of an array of every kind, of a list, of a map and of a nested structure,
+  and `checkContainerSize`, which asks for the getter of a sized container again before
+  its writer does. The invocation stays in the dumper.
+  It has to: the access check of `Method.invoke` is made against the caller, so a public
+  getter declared by a package-private class of the package of the dumper is invocable
+  from `OutputStreamBuilder` and is not from `MemberCache` —
+  `src/test/java/annotate4j/core/bin/dump/PackagePrivateGetterDumpTest.java` dumps such
+  a structure through every write that reads a value.
+  The `Method` a lookup returns is shared by every caller of the cache, so a caller must
+  not modify it — no `setAccessible`, no other change of its state.
+  Storage: a `ClassValue<ConcurrentHashMap<Field, Optional<Method>>>` — one map per
+  runtime class, one entry per `Field`, created only by `computeIfAbsent`.
+  - *Not every lookup of a getter goes through the cache.* It is a cache of
+    `(class, Field)` lookups. The getter of a counter field
+    (`ContainerSize.fieldName()`, `SkipBytes.fieldName()`) is looked up by its name,
+    with no `Field` in hand, by the dumper and by the loader alike, and so are the
+    getters of a map and of a list the loader fills, of an injected value, of the field
+    copy of a class switch and those of the validators.
+  - *The runtime class is part of the key*, as in the setter cache: a subclass may
+    override the getter of an inherited field.
+  - *A field belongs to the class it is asked for.* `getter` rejects a `Field` whose
+    declaring class is neither a superclass nor an interface of the target class before
+    anything is touched (`IllegalArgumentException`) — the same check, in one private
+    method, that `setter` applies. An entry of a foreign field in the map of a class
+    that never dies would pin the class that declares it, and that class's class loader.
+  - *A cached miss fails exactly as the lookup did.* "No getter" is a cached answer.
+    `getterOf` repeats the reflective lookup on that path, so the genuine
+    `NoSuchMethodException` of the JDK — not an exception built from the cached answer —
+    becomes the cause of the same `FieldWriteException`
+    (`Cannot find getter for … in class …`) on every dump.
 
 ### Loader (`GenericLoader` / `InputStreamLoader`)
 **File:** src/main/java/annotate4j/core/bin/loader/GenericLoader.java
@@ -797,7 +839,8 @@ defaults.
   map (issue 08) moved to `MemberCache` (loader performance plan, stage B), and so did the
   lookup of the setter that accepts an injected value, which no cache served at all, and
   the other member lookups that no cache served either: of the no-argument constructor
-  of a nested structure and of the inheritor of a class switch. A static
+  of a nested structure and of the inheritor of a class switch, and — on the dump side —
+  of the getter of a field for every value the dumper reads. A static
   cache was
   once rejected for three defects: an unsynchronised `HashMap` mutated from `load()`, every
   loaded `Field` — and through it the class and its classloader — pinned forever, and the
@@ -954,7 +997,7 @@ defaults.
 - src/main/java/annotate4j/core/bin/loader/InputStreamLoader.java - `InputStream`-backed loader
 - src/main/java/annotate4j/core/bin/loader/CountingInputStream.java - byte counter for the EOF boundary decision
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - ordered field construction
-- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: ordered field arrays per (instance class, parent class) pair, field setters per (runtime class, field) pair, injection setters per (receiver class, field name, value class) key, no-argument constructors per class
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - reflection caches keyed by `Class`: ordered field arrays per (instance class, parent class) pair, field setters per (runtime class, field) pair, injection setters per (receiver class, field name, value class) key, no-argument constructors per class, field getters per (runtime class, field) pair
 - src/main/java/annotate4j/core/bin/utils/ClassSwitcherImpl.java - inheritor resolution
 - src/main/java/annotate4j/core/bin/utils/CastHelperImpl.java - parent-to-inheritor field copy
 - src/main/java/annotate4j/core/bin/utils/ExternalClassProvider.java - pluggable inheritor lookup

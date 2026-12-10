@@ -17,10 +17,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * The reflection caches of the loader (loader performance plan): a result that depends on
- * classes alone — the ordered field array of a class pair, the setter of a field, the
- * setter that accepts an injected value, the no-argument constructor of a class — is
- * resolved once and reused by every further call, for the life of the classes. One
+ * The reflection caches of the loader and of the dumper (loader performance plan): a
+ * result that depends on classes alone — the ordered field array of a class pair, the
+ * setter of a field, the setter that accepts an injected value, the no-argument
+ * constructor of a class, the getter of a field — is resolved once and reused by every
+ * further call, for the life of the classes. One
  * policy serves every cache: the key is a {@link Class} object, the entries live in a
  * {@link ClassValue} and die together with the class, a value is created only by
  * {@link ConcurrentHashMap#computeIfAbsent} or, where there is no map, by the
@@ -89,6 +90,25 @@ import java.util.concurrent.atomic.LongAdder;
  * the cache: nobody modifies it — no {@code setAccessible}, no other change of its
  * state.
  *
+ * <p><b>The getter of a field.</b> The public method the dumper invokes to read the
+ * value of a field: named after the field ({@code getX}), without parameters, resolved
+ * against the runtime class of the instance. It is looked up once per (runtime class,
+ * field) pair and reused by every further dump. Every site of the dumper that reads a
+ * value through the getter of a field asks the cache for it: the writers of a number, of
+ * a {@code String}, of an array, of a list and of a map and of a nested structure, and
+ * the size check of a sized container, which asks for the same pair again before the
+ * writer does. Without the cache the fifteen sites ran the lookup — and built the name
+ * {@code getX} — for every value. Not every lookup of a getter goes through the cache:
+ * the getter of a counter field ({@code ContainerSize.fieldName()},
+ * {@code SkipBytes.fieldName()}) is looked up by its name, with no {@code Field} in
+ * hand, by the dumper and by the loader alike; and so are the getters of a map and of a
+ * list the loader fills, of an injected value, of the field copy of a class switch and
+ * those of the validators.
+ * The cache returns the {@link Method}; it never invokes it — the access check of
+ * {@code Method.invoke} is made against the caller, so the invocation stays in the class
+ * that makes it today. The {@link Method} is shared by every caller of the cache:
+ * nobody modifies it — no {@code setAccessible}, no other change of its state.
+ *
  * <p><b>For how long, and what keeps no class alive.</b> For the life of the class. The
  * entries of the ordered fields live in a {@link ClassValue}: one map per instance
  * class, keyed by the parent class. An entry dies together with its class, and it lives
@@ -116,22 +136,23 @@ import java.util.concurrent.atomic.LongAdder;
  * classloader when younger — by every class of the chain above the one that implements
  * it.</li>
  * </ul>
- * The setter cache keeps the same guarantee by two rules of its own, one for each class
- * an entry refers to:
+ * The setter cache and the getter cache keep the same guarantee by two rules of their
+ * own, one for each class an entry refers to:
  * <ul>
- * <li><b>A field belongs to the class it is asked for.</b> {@link #setter} rejects a
- * {@link Field} whose declaring class is neither a superclass nor an interface of the
- * target class, before anything is touched. On every path of the library the field comes
+ * <li><b>A field belongs to the class it is asked for.</b> {@link #setter} and
+ * {@link #getter} reject a {@link Field} whose declaring class is neither a superclass
+ * nor an interface of the target class, before anything is touched. On every path of the library the field comes
  * from the ordered fields of the very instance, so the check never fires there. It keeps
  * a foreign field out of the map of a class that never dies — {@code String},
  * {@code Object}, a primitive — where it would keep the class that declares it, and that
  * class's classloader, alive forever.</li>
  * <li><b>A method belongs to the same hierarchy as its field.</b> The setter is declared
  * by the target class or by one of its ancestors, like the field, and takes the type of
- * the field as its parameter; the ordered fields of the same class hold that type as
- * well. Its remaining types — the return type and the declared exceptions — are those of
- * the declaration itself, resolved through the classloader of the declaring class like
- * every type a class names.</li>
+ * the field as its parameter, which the ordered fields of the same class hold as well;
+ * the getter is declared by the target class or by one of its ancestors and takes no
+ * parameter. Their remaining types — the return type and the declared exceptions — are
+ * those of the declaration itself, resolved through the classloader of the declaring
+ * class like every type a class names.</li>
  * </ul>
  * The injection setter cache keeps the same guarantee by two conditions of its own,
  * both decided before anything is stored:
@@ -184,8 +205,8 @@ import java.util.concurrent.atomic.LongAdder;
  * superclasses that do not implement an interface asked as the parent class (the third
  * rule of "For how long" above). They are computed inside the entry of the class below,
  * touching no map, every time that entry is computed. The compute functions of the
- * member caches — the setters, the constructor — ask for no field list and call no
- * other lookup of this class: the
+ * member caches — the two setters, the getter, the constructor — ask for no field list
+ * and call no other lookup of this class: the
  * ordered fields are entered by nested {@code computeIfAbsent} calls from a subclass to
  * its superclass, and a lookup of a subclass from inside a member cache — while another
  * thread holds a bin of a superclass — would lock in the reversed order.
@@ -276,6 +297,20 @@ public final class MemberCache {
             };
 
     /**
+     * The getter of every field of one runtime class, by {@link Field}: one map per
+     * runtime class ({@link ClassValue}), one entry per field. An entry is created only
+     * by {@code computeIfAbsent}. An {@link Optional} is the value because "this class
+     * has no getter for the field" is an answer in its own right, cached like any other.
+     */
+    private static final ClassValue<ConcurrentHashMap<Field, Optional<Method>>> GETTERS =
+            new ClassValue<>() {
+                @Override
+                protected ConcurrentHashMap<Field, Optional<Method>> computeValue(Class<?> target) {
+                    return new ConcurrentHashMap<>();
+                }
+            };
+
+    /**
      * Ordered field arrays computed and stored: one increment per computation that stores
      * an entry, so also the number of distinct class pairs the cache holds. A computation
      * that throws is not counted, nor is the part of a chain that gets no entry (the
@@ -361,29 +396,31 @@ public final class MemberCache {
      */
     static final LongAdder constructorRequests = new LongAdder();
     /**
-     * Getters resolved. A seam of the red commit of task B.4 of the loader performance
-     * plan: it counts every lookup of a getter that the call sites of the dumper run
-     * themselves, before the cache exists.
+     * Getters resolved: one increment per computation of {@link #getter}, for a getter
+     * and for a missing getter alike — a class without the getter is an answer that is
+     * cached like any other. A computation that throws is not counted.
      */
     static final LongAdder gettersComputed = new LongAdder();
     /**
-     * Requests for the getter of a field. A seam of the red commit of task B.4 of the
-     * loader performance plan, counted together with {@link #gettersComputed}.
+     * Requests for the getter of a field: one increment per call of {@link #getter}
+     * that passes its argument checks, whatever the answer is — a call that computes
+     * the getter, one that returns it from the cache and one that answers
+     * {@code null} for a missing getter count alike. A call rejected before the cache
+     * — a {@code null} argument, a field that does not belong to the target class —
+     * does not.
+     *
+     * <p>It exists for the same reason as {@link #setterRequests}, beside
+     * {@link #gettersComputed}: the counter of the computations can not tell a site of
+     * the dumper that resolves a getter by itself from one that asks, and the counter
+     * of the requests can. Every one of the fifteen sites asks the cache for every
+     * value it reads, so a warm dump computes nothing and asks all the same, and the
+     * tests pin that with lower bounds on this counter. The increment is one
+     * uncontended {@link LongAdder} increment on the hot path: nothing is locked,
+     * nothing is allocated.
      */
     static final LongAdder getterRequests = new LongAdder();
 
     private MemberCache() {
-    }
-
-    /**
-     * Temporary seam of the red commit of task B.4 of the loader performance plan:
-     * counts a lookup of the getter of a field that a call site of the dumper runs
-     * itself, as the uncached code does today. The commit that adds the cache removes
-     * it.
-     */
-    public static void countGetterLookup() {
-        gettersComputed.increment();
-        getterRequests.increment();
     }
 
     /**
@@ -429,20 +466,37 @@ public final class MemberCache {
      *         then
      */
     public static Method setter(Class<?> target, Field field) {
-        Objects.requireNonNull(target, "target must not be null");
-        Objects.requireNonNull(field, "field must not be null");
-        // the first rule of the setter cache ("For how long" in the class comment),
-        // before anything is touched
-        Class<?> declaringClass = field.getDeclaringClass();
-        if (!declaringClass.isAssignableFrom(target)) {
-            throw new IllegalArgumentException("declaring class " + declaringClass.getName()
-                    + " of field '" + field.getName() + "' is not an ancestor of " + target.getName());
-        }
+        checkFieldOwner(target, field);
         // the call reached the cache: from here on it is a request, whatever its answer
         setterRequests.increment();
         return SETTERS.get(target)
                 .computeIfAbsent(field, key -> computeSetter(target, key))
                 .orElse(null);
+    }
+
+    /**
+     * Checks the arguments of {@link #setter} and {@link #getter}, before anything is
+     * touched: neither is {@code null}, and the field belongs to the target — its
+     * declaring class is the target itself or a superclass or an interface of it. That
+     * is the first rule of the setter cache ("For how long" in the class comment): the
+     * entry of a field lives in the map of the target class, and stored in the map of a
+     * class that never dies — {@code String}, {@code Object}, a primitive — a foreign
+     * field would keep the class that declares it, and that class's class loader, alive
+     * forever. One method, so the exception and its message exist once.
+     *
+     * @throws NullPointerException if {@code target} or {@code field} is {@code null}
+     * @throws IllegalArgumentException if the declaring class of {@code field} is neither
+     *         {@code target} nor a superclass or an interface of it; nothing is touched
+     *         then
+     */
+    private static void checkFieldOwner(Class<?> target, Field field) {
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(field, "field must not be null");
+        Class<?> declaringClass = field.getDeclaringClass();
+        if (!declaringClass.isAssignableFrom(target)) {
+            throw new IllegalArgumentException("declaring class " + declaringClass.getName()
+                    + " of field '" + field.getName() + "' is not an ancestor of " + target.getName());
+        }
     }
 
     /**
@@ -806,6 +860,72 @@ public final class MemberCache {
         }
         constructorsComputed.increment();
         return constructor;
+    }
+
+    /**
+     * Returns the getter of {@code field} on {@code target}: the public method named after
+     * the field — {@code "get"} and the field's name with its first letter in upper case,
+     * {@code ReflectionHelper.getGetterName(field.getName())} — without parameters;
+     * {@code null} when {@code target} has no such method. The lookup the fifteen call
+     * sites of {@code OutputStreamBuilder} ran for every value before the cache is
+     * unchanged and lives here now.
+     *
+     * <p>The getter is resolved against {@code target}, the runtime class of the
+     * instance, not against the class that declares the field, and looked up with
+     * {@link Class#getMethod} once per (target class, field) pair; every further call
+     * for the pair returns the same {@link Method}. The cache returns the method, it
+     * does not invoke it. Every call counts in {@link #getterRequests}, the calls that
+     * compute and the calls that reuse alike.
+     *
+     * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets
+     * the same object for a pair, so a caller must not modify it: no
+     * {@code setAccessible}, no other change of its state — a change would reach every
+     * other caller of the cache.
+     *
+     * <p>A missing getter is a cached answer: {@code null} is returned from the second
+     * call on without a lookup. A caller for which the missing getter is a failure
+     * repeats the reflective lookup itself on that path, so that the exception of the
+     * JDK — and not one built from the cached answer — reports it.
+     *
+     * <p><b>The field must belong to the target.</b> {@code field.getDeclaringClass()}
+     * must be {@code target} itself or a superclass or an interface of it; any other field
+     * is rejected before anything is touched, with an {@link IllegalArgumentException}.
+     * Such a call is not a path of the library. Nothing is stored then: not even the map
+     * of the target class is created, no lookup runs, no counter moves.
+     *
+     * @param target the runtime class of the instance the getter is invoked on
+     * @param field  a field declared by {@code target} or by one of its ancestors
+     * @return the public getter of the field on {@code target}, or {@code null} when there
+     *         is none
+     * @throws NullPointerException if {@code target} or {@code field} is {@code null}
+     * @throws IllegalArgumentException if the declaring class of {@code field} is neither
+     *         {@code target} nor a superclass or an interface of it; nothing is touched
+     *         then
+     */
+    public static Method getter(Class<?> target, Field field) {
+        checkFieldOwner(target, field);
+        // the call reached the cache: from here on it is a request, whatever its answer
+        getterRequests.increment();
+        return GETTERS.get(target)
+                .computeIfAbsent(field, key -> computeGetter(target, key))
+                .orElse(null);
+    }
+
+    /**
+     * Computes the entry of one (runtime class, field) pair — the lookup the dumper ran
+     * before the cache, unchanged — and counts it: one increment of
+     * {@link #gettersComputed}, for a getter and for a missing getter alike. Runs at most
+     * once per pair.
+     */
+    private static Optional<Method> computeGetter(Class<?> target, Field field) {
+        Optional<Method> getter;
+        try {
+            getter = Optional.of(target.getMethod(ReflectionHelper.getGetterName(field.getName())));
+        } catch (NoSuchMethodException e) {
+            getter = Optional.empty();
+        }
+        gettersComputed.increment();
+        return getter;
     }
 
     /**
