@@ -653,6 +653,31 @@ public class MemberCacheInjectionSetterCacheTest {
     }
 
     /**
+     * An ambiguous injection is a request too: the call reaches the cache, and the cache
+     * answers it with the {@link ResolveException} of the ambiguity (issue 27). Nothing is
+     * resolved — a resolution that throws is no completed resolution — and nothing is
+     * stored, but every call asks: three calls, three requests.
+     */
+    @Test
+    public void testAnAmbiguousInjectionIsARequest() {
+        Map<String, Object> injectedVariable = new HashMap<>();
+        injectedVariable.put("value", "a String is both Serializable and Comparable");
+
+        for (int call = 1; call <= 3; call++) {
+            try {
+                InputStreamLoader.injectVariable(new AmbiguousTarget(), injectedVariable);
+                Assert.fail("call " + call + " must fail: the injection is ambiguous (issue 27)");
+            } catch (ResolveException e) {
+                // the answer this test is about
+            }
+        }
+        Assert.assertEquals(MemberCache.injectionSetterRequests.sum(), 3L,
+                "every call that reaches the cache is a request, one that ends in the ambiguity included");
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L,
+                "a resolution that throws is no completed resolution: it is not counted");
+    }
+
+    /**
      * A lower bound on a counter of requests, never an exact number: a change that asks
      * the cache once more passes, and one that asks less than the bound — an injection
      * that resolves the setter by itself — fails.
