@@ -12,6 +12,7 @@ import org.testng.annotations.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +31,9 @@ import java.util.logging.Logger;
  * field, a {@code Map} field the loader has to create, and the field copy of a class
  * switch — the same {@code FieldReadException} message with the genuine
  * {@code NoSuchMethodException} of the JDK as the cause: the same exception class and
- * the same message a direct reflective lookup throws for the missing setter.</li>
+ * the same message a direct reflective lookup throws for the missing setter, and thrown
+ * by that lookup itself — the stack trace of the cause runs through
+ * {@code Class.getMethod}.</li>
  * <li>On the tolerated path — a container that already holds data (issue 12) — the same
  * FINE line, with the same thrown exception, once per field read, and the container is
  * filled in place.</li>
@@ -38,6 +41,11 @@ import java.util.logging.Logger;
  * exception, which carries no cause.</li>
  * </ol>
  * All of this held before the cache; the tests pin it and the cache must not change it.
+ * What makes the exception "genuine" is pinned with it, by three properties: the class
+ * and the message are those of a direct lookup; the stack trace runs through
+ * {@code Class.getMethod}, which an exception built by hand can not show however exact
+ * its message; and the exception of every failure and of every FINE line is an object of
+ * its own — one object kept and handed out again would pass the first two.
  *
  * @author Eugene Savin
  */
@@ -47,11 +55,12 @@ public class SetterCacheMissingSetterTest {
 
     @Test
     public void testMissingStringSetterFailsWithTheReflectiveCause() throws Exception {
-        FieldReadException failure = failureOf("x\0".getBytes(StandardCharsets.ISO_8859_1),
-                new StringWithoutSetter());
+        byte[] data = "x\0".getBytes(StandardCharsets.ISO_8859_1);
+        FieldReadException failure = failureOf(data, new StringWithoutSetter());
         Assert.assertEquals(failure.getMessage(), "Can not receive setter for "
                 + StringWithoutSetter.class.getName() + " class, field name");
         assertReflectiveCause(failure, StringWithoutSetter.class, "setName", String.class);
+        assertDistinctCauses(failure, failureOf(data, new StringWithoutSetter()));
     }
 
     /**
@@ -64,6 +73,7 @@ public class SetterCacheMissingSetterTest {
         Assert.assertEquals(failure.getMessage(), "Can not call setter for "
                 + NestedWithoutSetter.class.getName() + " class, field inner");
         assertReflectiveCause(failure, NestedWithoutSetter.class, "setInner", Inner.class);
+        assertDistinctCauses(failure, failureOf(record(42), new NestedWithoutSetter()));
     }
 
     @Test
@@ -72,6 +82,7 @@ public class SetterCacheMissingSetterTest {
         Assert.assertEquals(failure.getMessage(), "Can not receive setter for "
                 + ArrayWithoutSetter.class.getName() + " class, field codes");
         assertReflectiveCause(failure, ArrayWithoutSetter.class, "setCodes", int[].class);
+        assertDistinctCauses(failure, failureOf(record(7, 8), new ArrayWithoutSetter()));
     }
 
     /**
@@ -92,6 +103,7 @@ public class SetterCacheMissingSetterTest {
                 + " field has no setter to install a new container: either pre-initialize"
                 + " the field with a mutable container or add a setter");
         assertReflectiveCause(failure, MapWithoutSetter.class, "setPairs", Map.class);
+        assertDistinctCauses(failure, failureOf(record, new MapWithoutSetter()));
     }
 
     /**
@@ -108,14 +120,13 @@ public class SetterCacheMissingSetterTest {
         System.arraycopy(element, 0, data, 0, element.length);
         data[data.length - 1] = 1;
 
-        try {
-            new InputStreamLoader(new ByteArrayInputStream(data), new SwitchRoot()).load();
-            Assert.fail("the switch must fail: the container field has no setter to copy it with");
-        } catch (CastException e) {
-            Assert.assertEquals(e.getMessage(), "Can not copy field items from "
-                    + SwitchRoot.class.getName() + " to " + SwitchChild.class.getName());
-            assertReflectiveCause(e, SwitchChild.class, "setItems", List.class);
-        }
+        CastException first = switchFailureOf(data);
+        Assert.assertEquals(first.getMessage(), "Can not copy field items from "
+                + SwitchRoot.class.getName() + " to " + SwitchChild.class.getName());
+        assertReflectiveCause(first, SwitchChild.class, "setItems", List.class);
+        CastException second = switchFailureOf(data);
+        assertReflectiveCause(second, SwitchChild.class, "setItems", List.class);
+        assertDistinctCauses(first, second);
     }
 
     /**
@@ -160,6 +171,7 @@ public class SetterCacheMissingSetterTest {
             for (LogRecord line : lines) {
                 assertMissingSetterLine(line, PreinitializedList.class, "items", "setItems", List.class);
             }
+            assertDistinctThrown(lines.get(0), lines.get(1));
         } finally {
             logger.removeHandler(handler);
             logger.setLevel(previousLevel);
@@ -193,6 +205,7 @@ public class SetterCacheMissingSetterTest {
             for (LogRecord line : lines) {
                 assertMissingSetterLine(line, PreinitializedList.class, "items", "setItems", List.class);
             }
+            assertDistinctThrown(lines.get(0), lines.get(1));
         } finally {
             logger.removeHandler(handler);
             logger.setLevel(previousLevel);
@@ -213,7 +226,30 @@ public class SetterCacheMissingSetterTest {
                 "the thrown exception is the NoSuchMethodException of the lookup");
         Assert.assertEquals(line.getThrown().getMessage(),
                 missingSetterMessage(target, setterName, parameterTypes),
-                "the thrown exception is the one the reflective lookup of the JDK raises");
+                "the thrown exception has the message of the reflective lookup of the JDK");
+        assertThrownByTheLookup(line.getThrown());
+    }
+
+    /**
+     * The two FINE lines of two reads carry two distinct exception objects: the line of
+     * every read logs the exception the lookup repeated for that read throws.
+     */
+    private static void assertDistinctThrown(LogRecord first, LogRecord second) {
+        Assert.assertNotSame(first.getThrown(), second.getThrown(),
+                "every read must log the exception of a lookup of its own, not one kept object");
+    }
+
+    /**
+     * The two failures of two loads carry two distinct cause objects. The class and the
+     * message of every cause are those of a direct lookup (asserted for each failure),
+     * but an exception built once with that message and handed out on every failure
+     * looks the same by class and message: only the identity tells it apart. The cache
+     * answers "no setter" from the second call on; every failing path must still repeat
+     * the lookup of the JDK for its own exception, exactly as before the cache.
+     */
+    private static void assertDistinctCauses(Throwable first, Throwable second) {
+        Assert.assertNotSame(first.getCause(), second.getCause(),
+                "every failing load must carry the exception of a lookup of its own, not one kept object");
     }
 
     private static List<LogRecord> missingSetterLines(List<LogRecord> records) {
@@ -236,7 +272,29 @@ public class SetterCacheMissingSetterTest {
         Assert.assertEquals(failure.getCause().getClass(), NoSuchMethodException.class,
                 "the cause must be the NoSuchMethodException of the lookup");
         Assert.assertEquals(failure.getCause().getMessage(), missingSetterMessage(target, setterName, parameterTypes),
-                "the cause must be the genuine exception of the reflective lookup");
+                "the cause must have the message of the reflective lookup");
+        assertThrownByTheLookup(failure.getCause());
+    }
+
+    /**
+     * The exception was thrown by the lookup of the JDK itself: its stack trace runs
+     * through {@code Class.getMethod}, the method that raises the
+     * {@code NoSuchMethodException} for a missing method. An exception built by hand with
+     * the message of the JDK has the class and the message of the real one, and so does
+     * one object built once and handed out again: the stack trace tells the exception of
+     * the lookup apart from the first, the identity from the second.
+     */
+    private static void assertThrownByTheLookup(Throwable exception) {
+        boolean thrownByTheLookup = false;
+        for (StackTraceElement frame : exception.getStackTrace()) {
+            if (frame.getMethodName().equals("getMethod") && frame.getClassName().endsWith("java.lang.Class")) {
+                thrownByTheLookup = true;
+                break;
+            }
+        }
+        Assert.assertTrue(thrownByTheLookup,
+                "the exception must be the one the lookup of the JDK raised: its stack trace must run"
+                        + " through Class.getMethod, was " + Arrays.toString(exception.getStackTrace()));
     }
 
     /** The message of the exception a direct lookup of the missing setter throws in this JVM. */
@@ -260,6 +318,19 @@ public class SetterCacheMissingSetterTest {
             return e;
         }
         throw new AssertionError("the load must fail: " + instance.getClass().getName());
+    }
+
+    /**
+     * Loads a {@link SwitchRoot} from {@code data} and returns the {@code CastException}
+     * of the load; fails when the load succeeds or ends with anything else.
+     */
+    private static CastException switchFailureOf(byte[] data) throws FieldReadException {
+        try {
+            new InputStreamLoader(new ByteArrayInputStream(data), new SwitchRoot()).load();
+        } catch (CastException e) {
+            return e;
+        }
+        throw new AssertionError("the switch must fail: the container field has no setter to copy it with");
     }
 
     private static Handler fineCollectingHandler(List<LogRecord> records) {

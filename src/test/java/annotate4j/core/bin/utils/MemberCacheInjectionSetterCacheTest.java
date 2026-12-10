@@ -20,9 +20,14 @@ import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -49,6 +54,9 @@ import java.util.logging.Logger;
  * its counter, never by garbage collection: a test of this suite can not rely on a
  * collection happening at a certain moment.
  *
+ * <p>A concurrent test loads structures with an injected value from several threads at
+ * once — into a class that accepts it, a class without a setter and an ambiguous one.
+ *
  * @author Eugene Savin
  */
 public class MemberCacheInjectionSetterCacheTest {
@@ -66,6 +74,22 @@ public class MemberCacheInjectionSetterCacheTest {
      * the setter.
      */
     private static final int HIDDEN_LOADS = 3;
+    /**
+     * The rounds of the concurrent test and their value classes: every round injects an
+     * instance of another class, so every round meets two cold keys of its own —
+     * (RacingNode, "handler", value class) and (RacingPlain, "handler", value class).
+     */
+    private static final List<Class<? extends Serializable>> RACING_VALUES = List.of(
+            Value1.class, Value2.class, Value3.class, Value4.class,
+            Value5.class, Value6.class, Value7.class, Value8.class);
+    /** The keys one round of the concurrent test resolves. */
+    private static final long RACING_KEYS_PER_ROUND = 2L;
+    /**
+     * The threads of the concurrent test. They spin until their round is released, so
+     * only as many of them start together as the machine has cores for: four is what
+     * the machine of the suite has, and two threads are enough to meet on a cold key.
+     */
+    private static final int RACING_THREADS = 4;
 
     @BeforeMethod
     public void resetCounters() {
@@ -354,21 +378,127 @@ public class MemberCacheInjectionSetterCacheTest {
                         + " class and the key of the instance without the setter: nothing is stored");
     }
 
+    /**
+     * Several threads load the same injected structures at the same time, each value
+     * class in a round of its own, on a cold cache. One structure injects its value
+     * into a nested instance that accepts it and into one that has no setter for it,
+     * the other into an ambiguous one. Nothing fails but the ambiguous structure: its
+     * load ends on every thread with the {@code ResolveException} of the ambiguity
+     * (issue 27), with the identical message and a distinct exception object per load.
+     * Every key is resolved once, however many threads ask for it at once, and the
+     * ambiguous key is resolved by every load without ever being counted or stored.
+     *
+     * <p>Three things make the race wide, as in the concurrent test of the field setter
+     * cache ({@code MemberCacheSetterCacheTest}). Every round begins with all threads
+     * running — {@link RacingRounds} releases a round only when every thread has
+     * arrived and is spinning —, and there are eight rounds. Every round injects an
+     * instance of another value class, so the threads meet on sixteen cold keys. And
+     * one sequential load of each structure, and the sources and the values of the
+     * rounds, are made before the race: of the library's work nothing but the two keys
+     * of a round are cold when the threads meet. The race stays probabilistic all the
+     * same — whether two threads really meet inside the computation of a key is up to
+     * the scheduler of the machine; SpotBugs ({@code AT_SEQUENCE_OF_CALLS}) is the
+     * deterministic guard. The exact numbers hold in every case for the cache as it is.
+     */
+    @Test
+    public void testConcurrentInjectionsResolveEachKeyOnce() throws Exception {
+        final int threadCount = RACING_THREADS;
+        final int rounds = RACING_VALUES.size();
+        final byte[] root = racingRoot(7);
+        final byte[] ambiguousRoot = ambiguousRoot("injected", 7);
+
+        // one sequential load of each structure, with a value class of its own
+        RacingRoot warmUp = new RacingRoot();
+        warmUp.setHandler("warm-up");
+        Assert.assertEquals(load(root, warmUp).getNumber(), 7, "precondition: the structure loads");
+        final String ambiguousMessage = ambiguousFailureOf(ambiguousRoot, new AmbiguousRoot()).getMessage();
+        Assert.assertTrue(ambiguousMessage.startsWith("Ambiguous injection of field 'value' into class "),
+                "precondition: the ambiguous structure fails on every load, got: " + ambiguousMessage);
+        // the sources of the race — and its values — made here and not in the race
+        final RacingRoot[][] sources = new RacingRoot[threadCount][rounds];
+        final AmbiguousRoot[][] ambiguousSources = new AmbiguousRoot[threadCount][rounds];
+        for (int threadIndex = 0; threadIndex < threadCount; threadIndex++) {
+            for (int round = 0; round < rounds; round++) {
+                sources[threadIndex][round] = new RacingRoot();
+                sources[threadIndex][round].setHandler(
+                        RACING_VALUES.get(round).getDeclaredConstructor().newInstance());
+                ambiguousSources[threadIndex][round] = new AmbiguousRoot();
+            }
+        }
+        // the race counts the keys of its rounds alone
+        MemberCache.resetCounters();
+
+        // the WARNING for the class without the setter is logged once per load tree —
+        // once per load of every thread here. Other tests pin it; it is switched off
+        // for the race, which would print it threadCount × rounds times.
+        Logger logger = Logger.getLogger(InputStreamLoader.class.getName());
+        Level previousLevel = logger.getLevel();
+        final Queue<ResolveException> ambiguities = new ConcurrentLinkedQueue<>();
+        logger.setLevel(Level.OFF);
+        try {
+            RacingRounds.race(threadCount, rounds, "injection-cache-", (threadIndex, round) -> {
+                load(root, sources[threadIndex][round]);
+                // the ambiguous structure fails on every load, on every thread
+                ambiguities.add(ambiguousFailureOf(ambiguousRoot, ambiguousSources[threadIndex][round]));
+            });
+        } finally {
+            logger.setLevel(previousLevel);
+        }
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), RACING_KEYS_PER_ROUND * rounds,
+                "the setter of a key must be resolved once, however many threads ask for a key at once");
+
+        // every load of a round injected its value into the instance that accepts it
+        for (int round = 0; round < rounds; round++) {
+            Class<?> valueClass = RACING_VALUES.get(round);
+            for (RacingRoot[] loadedByOneThread : sources) {
+                RacingRoot racingRoot = loadedByOneThread[round];
+                Assert.assertEquals(racingRoot.getNumber(), 7,
+                        "round " + round + ": the field of the root must be read by every thread");
+                Assert.assertNotNull(racingRoot.getPlain(),
+                        "round " + round + ": the nested instance without the setter must be read");
+                Object accepted = racingRoot.getNode().getAccepted();
+                Assert.assertNotNull(accepted,
+                        "round " + round + ": the nested instance that accepts the value must receive it");
+                Assert.assertEquals(accepted.getClass(), valueClass,
+                        "round " + round + ": the value the getter of the root handed out");
+            }
+        }
+
+        // the ambiguous key fails on every load with the same message and its own exception object
+        Assert.assertEquals(ambiguities.size(), threadCount * rounds,
+                "every load of every thread must end with the ResolveException of the ambiguity");
+        Set<ResolveException> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (ResolveException ambiguity : ambiguities) {
+            Assert.assertEquals(ambiguity.getMessage(), ambiguousMessage,
+                    "the ambiguity must throw the identical message on every load");
+            distinct.add(ambiguity);
+        }
+        Assert.assertEquals(distinct.size(), ambiguities.size(),
+                "every load must throw its own exception object: an ambiguity is never stored, nothing is rethrown");
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), RACING_KEYS_PER_ROUND * rounds,
+                "the ambiguous key is never counted: a resolution that throws is no completed resolution");
+    }
+
+    /**
+     * Both {@code null} arguments are rejected before anything is touched, by a check
+     * of the lookup itself: the exact message pins that it is this check that throws
+     * and not an accidental null pointer further down.
+     */
     @Test
     public void testNullArgumentsAreRejected() throws Exception {
         try {
             MemberCache.injectionSetter(null, "value", String.class);
             Assert.fail("a null receiver must be rejected");
         } catch (NullPointerException e) {
-            Assert.assertTrue(e.getMessage().contains("receiver"),
-                    "the message must name the null argument, was: " + e.getMessage());
+            Assert.assertEquals(e.getMessage(), "receiver must not be null",
+                    "the message must be the one of the check of the lookup");
         }
         try {
             MemberCache.injectionSetter(Plain.class, "value", null);
             Assert.fail("a null value class must be rejected");
         } catch (NullPointerException e) {
-            Assert.assertTrue(e.getMessage().contains("valueClass"),
-                    "the message must name the null argument, was: " + e.getMessage());
+            Assert.assertEquals(e.getMessage(), "valueClass must not be null",
+                    "the message must be the one of the check of the lookup");
         }
         Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no key may be resolved");
     }
@@ -447,6 +577,25 @@ public class MemberCacheInjectionSetterCacheTest {
         return MethodHandles.lookup().defineHiddenClass(bytes, true).lookupClass();
     }
 
+    /**
+     * Loads {@code source}, an {@link AmbiguousRoot}, from {@code data} and returns the
+     * {@code ResolveException} the load fails with; fails when the load succeeds or
+     * ends with anything but the {@code FieldReadException} of the injection.
+     */
+    private static ResolveException ambiguousFailureOf(byte[] data, AmbiguousRoot source) {
+        try {
+            load(data, source);
+        } catch (FieldReadException e) {
+            Assert.assertEquals(e.getMessage(),
+                    "Can not inject variables into " + RacingAmbiguous.class.getName(),
+                    "the load must fail at the injection into the ambiguous class");
+            Assert.assertTrue(e.getCause() instanceof ResolveException,
+                    "the cause of the failure must be the ResolveException of the ambiguity, was: " + e.getCause());
+            return (ResolveException) e.getCause();
+        }
+        throw new AssertionError("the load must fail: the nested instance can not accept the injected value");
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> T load(byte[] data, T instance) throws FieldReadException {
         return (T) new InputStreamLoader(new ByteArrayInputStream(data), instance).load();
@@ -472,6 +621,27 @@ public class MemberCacheInjectionSetterCacheTest {
         out.writeByte(0);
         out.writeInt(first);
         out.writeInt(second);
+        return buf.toByteArray();
+    }
+
+    /** The stream of a {@link RacingRoot}: the number of the root, then the field of each nested instance. */
+    private static byte[] racingRoot(int number) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(number);
+        out.writeInt(5);
+        out.writeInt(9);
+        return buf.toByteArray();
+    }
+
+    /** The stream of an {@link AmbiguousRoot}: the number, the value to inject, then the field of the nested instance. */
+    private static byte[] ambiguousRoot(String value, int x) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(3);
+        out.write(value.getBytes(StandardCharsets.ISO_8859_1));
+        out.writeByte(0);
+        out.writeInt(x);
         return buf.toByteArray();
     }
 
@@ -764,6 +934,184 @@ public class MemberCacheInjectionSetterCacheTest {
         public void setValue(int value) {
             this.value = value;
         }
+    }
+
+    /**
+     * The root of the concurrent test: reads a number and injects the value its getter
+     * hands out — an instance of the class of the round — into two nested instances.
+     * Its keys belong to {@link #testConcurrentInjectionsResolveEachKeyOnce} alone.
+     */
+    public static class RacingRoot {
+        @FieldOrder(index = 1)
+        private int number;
+        @FieldOrder(index = 2)
+        @Inject(fieldName = "handler")
+        private RacingNode node;
+        @FieldOrder(index = 3)
+        @Inject(fieldName = "handler")
+        private RacingPlain plain;
+        /** Not an ordered field: it is only ever set by the test and handed out by the getter. */
+        private Object handler;
+
+        public int getNumber() {
+            return number;
+        }
+
+        public void setNumber(int number) {
+            this.number = number;
+        }
+
+        public RacingNode getNode() {
+            return node;
+        }
+
+        public void setNode(RacingNode node) {
+            this.node = node;
+        }
+
+        public RacingPlain getPlain() {
+            return plain;
+        }
+
+        public void setPlain(RacingPlain plain) {
+            this.plain = plain;
+        }
+
+        public Object getHandler() {
+            return handler;
+        }
+
+        public void setHandler(Object handler) {
+            this.handler = handler;
+        }
+    }
+
+    /** A nested instance that accepts the injected value: its setter takes any serializable value. */
+    public static class RacingNode {
+        @FieldOrder(index = 1)
+        private int x;
+        /** Not an ordered field: it is only ever set by the injection. */
+        private Object accepted;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+
+        public void setHandler(Serializable handler) {
+            accepted = handler;
+        }
+
+        public Object getAccepted() {
+            return accepted;
+        }
+    }
+
+    /** A nested instance without a setter for the injected value: the WARNING of issue 13 is logged for it. */
+    public static class RacingPlain {
+        @FieldOrder(index = 1)
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+
+        public void setValue(int value) {
+            this.value = value;
+        }
+    }
+
+    /**
+     * The root of the ambiguous structure of the concurrent test: the value it reads is
+     * injected into a nested instance with two incomparable setters for it.
+     */
+    public static class AmbiguousRoot {
+        @FieldOrder(index = 1)
+        private int number;
+        @FieldOrder(index = 2)
+        private String value;
+        @FieldOrder(index = 3)
+        @Inject(fieldName = "value")
+        private RacingAmbiguous target;
+
+        public int getNumber() {
+            return number;
+        }
+
+        public void setNumber(int number) {
+            this.number = number;
+        }
+
+        public String getValue() {
+            return value;
+        }
+
+        public void setValue(String value) {
+            this.value = value;
+        }
+
+        public RacingAmbiguous getTarget() {
+            return target;
+        }
+
+        public void setTarget(RacingAmbiguous target) {
+            this.target = target;
+        }
+    }
+
+    /** Two incomparable overloads accept a {@code String} value: the injection is ambiguous (issue 27) on every load. */
+    public static class RacingAmbiguous {
+        @FieldOrder(index = 1)
+        private int x;
+
+        public int getX() {
+            return x;
+        }
+
+        public void setX(int x) {
+            this.x = x;
+        }
+
+        public void setValue(Serializable value) {
+        }
+
+        public void setValue(Comparable<?> value) {
+        }
+    }
+
+    /** The value class of the first round of the concurrent test. */
+    public static class Value1 implements Serializable {
+    }
+
+    /** The value class of the second round of the concurrent test. */
+    public static class Value2 implements Serializable {
+    }
+
+    /** The value class of the third round of the concurrent test. */
+    public static class Value3 implements Serializable {
+    }
+
+    /** The value class of the fourth round of the concurrent test. */
+    public static class Value4 implements Serializable {
+    }
+
+    /** The value class of the fifth round of the concurrent test. */
+    public static class Value5 implements Serializable {
+    }
+
+    /** The value class of the sixth round of the concurrent test. */
+    public static class Value6 implements Serializable {
+    }
+
+    /** The value class of the seventh round of the concurrent test. */
+    public static class Value7 implements Serializable {
+    }
+
+    /** The value class of the eighth round of the concurrent test. */
+    public static class Value8 implements Serializable {
     }
 
     /**

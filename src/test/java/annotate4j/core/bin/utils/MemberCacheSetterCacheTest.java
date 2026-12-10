@@ -20,9 +20,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Counters of the field setter cache (loader performance plan, task B.1): the setter of a
@@ -39,8 +36,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * by no other test method either, so the numbers hold in any test order.
  *
  * <p>{@link MemberCache#setter} is also called directly, for what the loader never asks:
- * one and the same {@code Field} asked for two sibling classes, a missing setter, a field
- * that does not belong to the target class and {@code null} arguments.
+ * one and the same {@code Field} asked for two sibling classes, three {@code Field}
+ * objects of one declaration, a missing setter, a field that does not belong to the
+ * target class and {@code null} arguments.
+ *
+ * <p>A concurrent test loads structures from several threads at once, in rounds that
+ * {@link RacingRounds} starts with every thread running.
  *
  * @author Eugene Savin
  */
@@ -66,11 +67,22 @@ public class MemberCacheSetterCacheTest {
      */
     private static final long SWITCH_SETTERS = 5L;
     /**
-     * The bound every racing thread is joined with. No performance claim hangs on it: a
-     * thread still alive afterwards means the loads do not return at all — a deadlock,
-     * which must fail the suite instead of hanging it.
+     * The structures of the concurrent test, raced one after the other: seven subclasses
+     * of {@link RacingRecord}. A subclass declares no field of its own and still has two
+     * cold pairs — (subclass, name) and (subclass, point) — because the runtime class is
+     * part of the key.
      */
-    private static final long JOIN_MILLIS = TimeUnit.MINUTES.toMillis(1);
+    private static final List<Class<? extends RacingRecord>> RACING_STRUCTURES = List.of(
+            RacingRecord2.class, RacingRecord3.class, RacingRecord4.class, RacingRecord5.class,
+            RacingRecord6.class, RacingRecord7.class, RacingRecord8.class);
+    /** The cold pairs one subclass of {@link RacingRecord} brings to the concurrent test. */
+    private static final long RACING_SUBCLASS_PAIRS = 2L;
+    /**
+     * The threads of the concurrent test. They spin until their round is released, so
+     * only as many of them start together as the machine has cores for: four is what
+     * the machine of the suite has, and two threads are enough to meet on a cold pair.
+     */
+    private static final int RACING_THREADS = 4;
 
     @BeforeMethod
     public void resetCounters() {
@@ -196,6 +208,32 @@ public class MemberCacheSetterCacheTest {
     }
 
     /**
+     * The key of a pair is the declaration, not the {@link Field} object: every lookup
+     * of a declared field hands out a new {@code Field} object, and {@code Field}
+     * compares by declaring class, name and type, so three objects of one field are one
+     * key — one computation, one {@link Method}. The cache relies on nothing more: a
+     * read may bring another {@code Field} object of a field than the read before did.
+     */
+    @Test
+    public void testFieldObjectsOfOneDeclarationAreOneKey() throws Exception {
+        Field first = DeclaredOnce.class.getDeclaredField("value");
+        Field second = DeclaredOnce.class.getDeclaredField("value");
+        Field third = DeclaredOnce.class.getDeclaredField("value");
+        Assert.assertNotSame(first, second, "precondition: every lookup of a declared field hands out a new object");
+        Assert.assertNotSame(second, third, "precondition: every lookup of a declared field hands out a new object");
+        Assert.assertEquals(first, second, "precondition: a Field compares by declaring class, name and type");
+
+        Method setter = MemberCache.setter(DeclaredOnce.class, first);
+        Assert.assertEquals(setter.getName(), "setValue", "the setter of the field");
+        Assert.assertSame(setter, MemberCache.setter(DeclaredOnce.class, second),
+                "another Field object of the same declaration is the same key");
+        Assert.assertSame(setter, MemberCache.setter(DeclaredOnce.class, third),
+                "a third Field object of the same declaration is the same key");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 1L,
+                "three Field objects of one declaration cost one computation");
+    }
+
+    /**
      * A field that does not belong to the target class is rejected before anything is
      * touched. This is the first rule of the setter cache: the entry of a field lives in
      * the map of the target class, and stored in the map of a class that never dies —
@@ -248,61 +286,77 @@ public class MemberCacheSetterCacheTest {
     }
 
     /**
-     * Several threads load the same structure at the same time on a cold cache: no load
-     * fails, every loaded record equals the record of a sequential load, and the setter
-     * of every pair is computed once, however many threads ask for a pair at once.
+     * Several threads load several structures at the same time, each structure in a
+     * round of its own, on a cold cache: no load fails, every loaded record equals the
+     * record of a sequential load, and the setter of every pair is computed once,
+     * however many threads ask for a pair at once.
+     *
+     * <p>Three things make the race wide. Every round begins with all threads running:
+     * {@link RacingRounds} releases a round only when every thread has arrived and is
+     * spinning, and there are seven rounds, so the threads start together seven times.
+     * The structures are seven subclasses of the record, each with two cold pairs of
+     * its own since the runtime class is part of the key, so the threads meet on
+     * fourteen cold keys. And one sequential load of the record, the ordered fields and
+     * the instances of the subclasses are made before the race: of the library's work
+     * nothing but their pairs is cold when the threads meet, so no thread gets ahead of
+     * the others by computing something they do not have.
+     *
+     * <p>The race stays probabilistic: whether two threads really meet inside the
+     * computation of a pair is up to the scheduler of the machine — a thread that is
+     * not running when its round is released arrives too late —, so a "read — compute
+     * — put" sequence instead of {@code computeIfAbsent} fails here with a high
+     * probability and never with certainty. SpotBugs ({@code AT_SEQUENCE_OF_CALLS}) is
+     * the deterministic guard. The exact number holds in every case for the cache as it
+     * is: a pair is computed once whatever the threads do.
      */
     @Test
     public void testConcurrentLoadsComputeEachSetterOnce() throws Exception {
-        final int threadCount = 8;
-        final int loadsPerThread = 50;
+        final int threadCount = RACING_THREADS;
         final byte[] record = racingRecord("same", 42);
-        final CountDownLatch start = new CountDownLatch(1);
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        final RacingRecord[][] loaded = new RacingRecord[threadCount][loadsPerThread];
-        Thread[] threads = new Thread[threadCount];
-        for (int i = 0; i < threadCount; i++) {
-            final int threadIndex = i;
-            threads[i] = new Thread(() -> {
-                try {
-                    start.await();
-                    for (int j = 0; j < loadsPerThread; j++) {
-                        loaded[threadIndex][j] = load(record, new RacingRecord());
-                    }
-                } catch (Throwable t) {
-                    failure.compareAndSet(null, t);
-                }
-            }, "setter-cache-" + i);
-            // a thread that never returns must not keep the test JVM alive either
-            threads[i].setDaemon(true);
-            threads[i].start();
-        }
-        start.countDown();
-        for (Thread thread : threads) {
-            thread.join(JOIN_MILLIS);
-        }
-        for (Thread thread : threads) {
-            Assert.assertFalse(thread.isAlive(), "thread " + thread.getName()
-                    + " must finish its loads: a load that never returns is a deadlock, not a pass");
-        }
-        if (failure.get() != null) {
-            throw new AssertionError("concurrent loads of one structure must not fail", failure.get());
-        }
 
-        // the sequential load after the race: on the warm cache it computes nothing more
-        RacingRecord reference = load(record, new RacingRecord());
-        Assert.assertEquals(reference.getName(), "same", "the String field of the sequential load");
-        Assert.assertEquals(reference.getPoint().getX(), 42, "the field of the nested structure of the sequential load");
+        // one sequential load of the record, and the ordered fields of every subclass
+        assertRacing(load(record, new RacingRecord()), "same", 42);
+        Assert.assertEquals(MemberCache.settersComputed.sum(), RACING_RECORD_PAIRS,
+                "precondition: the sequential load computes the three pairs of the record");
+        for (Class<? extends RacingRecord> structure : RACING_STRUCTURES) {
+            FieldsBuilder.buildFields(structure.getDeclaredConstructor().newInstance(), null);
+        }
+        // the instances the threads load, made here and not in the race
+        final RacingRecord[][] loaded = new RacingRecord[threadCount][RACING_STRUCTURES.size()];
         for (RacingRecord[] loadedByOneThread : loaded) {
-            for (RacingRecord racingRecord : loadedByOneThread) {
-                Assert.assertNotNull(racingRecord, "every load of every thread must return its record");
-                Assert.assertEquals(racingRecord.getName(), reference.getName(), "the String field must equal the sequential load");
+            for (int round = 0; round < loadedByOneThread.length; round++) {
+                loadedByOneThread[round] = RACING_STRUCTURES.get(round).getDeclaredConstructor().newInstance();
+            }
+        }
+        // the race counts the pairs of the raced structures alone
+        MemberCache.resetCounters();
+
+        RacingRounds.race(threadCount, RACING_STRUCTURES.size(), "setter-cache-", (threadIndex, round) ->
+                load(record, loaded[threadIndex][round]));
+        Assert.assertEquals(MemberCache.settersComputed.sum(), RACING_SUBCLASS_PAIRS * RACING_STRUCTURES.size(),
+                "the setter must be computed once per pair, however many threads ask for a pair at once");
+
+        // the sequential loads after the race: on the warm cache they compute nothing more
+        for (int round = 0; round < RACING_STRUCTURES.size(); round++) {
+            RacingRecord reference = load(record, RACING_STRUCTURES.get(round).getDeclaredConstructor().newInstance());
+            assertRacing(reference, "same", 42);
+            for (RacingRecord[] loadedByOneThread : loaded) {
+                // every thread loaded its own instance of the structure: a load that did
+                // not happen would leave the fields of that instance unset
+                RacingRecord racingRecord = loadedByOneThread[round];
+                Assert.assertEquals(racingRecord.getName(), reference.getName(),
+                        "the String field must equal the sequential load");
                 Assert.assertEquals(racingRecord.getPoint().getX(), reference.getPoint().getX(),
                         "the field of the nested structure must equal the sequential load");
             }
         }
-        Assert.assertEquals(MemberCache.settersComputed.sum(), RACING_RECORD_PAIRS,
-                "the setter must be computed once per pair, however many threads ask for a pair at once");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), RACING_SUBCLASS_PAIRS * RACING_STRUCTURES.size(),
+                "the sequential loads after the race must compute nothing more");
+    }
+
+    private static void assertRacing(RacingRecord record, String name, int x) {
+        Assert.assertEquals(record.getName(), name, "the String field of the record");
+        Assert.assertEquals(record.getPoint().getX(), x, "the field of the nested structure of the record");
     }
 
     private static void assertLeaves(ListRecord record, int leafCount) {
@@ -660,7 +714,9 @@ public class MemberCacheSetterCacheTest {
 
     /**
      * The record of the concurrent test, as classes of their own: its race needs a cold
-     * cache for its pairs, which the loads of the other tests would have warmed.
+     * cache for its pairs, which the loads of the other tests would have warmed. The
+     * record itself is loaded once, sequentially, before the race; the race loads the
+     * subclasses below.
      */
     public static class RacingRecord {
         @FieldOrder(index = 1)
@@ -698,6 +754,39 @@ public class MemberCacheSetterCacheTest {
         }
     }
 
+    /**
+     * The first structure of the concurrent test: the record with another runtime
+     * class. It declares no field and has two cold pairs of its own all the same —
+     * (RacingRecord2, name) and (RacingRecord2, point) — because the runtime class is
+     * part of the key.
+     */
+    public static class RacingRecord2 extends RacingRecord {
+    }
+
+    /** The second structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord3 extends RacingRecord {
+    }
+
+    /** The third structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord4 extends RacingRecord {
+    }
+
+    /** The fourth structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord5 extends RacingRecord {
+    }
+
+    /** The fifth structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord6 extends RacingRecord {
+    }
+
+    /** The sixth structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord7 extends RacingRecord {
+    }
+
+    /** The seventh structure of the concurrent test, like {@link RacingRecord2}. */
+    public static class RacingRecord8 extends RacingRecord {
+    }
+
     /** Declares the field the two key siblings inherit. Its own setter is not public. */
     public static class KeyBase {
         @FieldOrder(index = 1)
@@ -725,6 +814,19 @@ public class MemberCacheSetterCacheTest {
         @Override
         public void setValue(int value) {
             super.setValue(value);
+        }
+    }
+
+    /** Declares the field whose three {@code Field} objects the key test asks for; the loader never reads it. */
+    public static class DeclaredOnce {
+        private int value;
+
+        public int getValue() {
+            return value;
+        }
+
+        public void setValue(int value) {
+            this.value = value;
         }
     }
 

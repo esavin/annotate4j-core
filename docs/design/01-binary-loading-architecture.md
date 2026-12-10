@@ -176,8 +176,11 @@ declare its fields. Three rules of the cache keep that true:
   array, which is never modified after it is stored. The `Field` objects are those of the
   entry: the same class pair answers the same `Field` objects for the life of the class,
   while an entry computed for another parent class may hold other `Field` objects for the
-  same declaration. The setter cache relies on exactly this: a read hands it the `Field`
-  objects of one class pair, so a (runtime class, field) pair is met as the same key again.
+  same declaration. The setter cache relies on none of that: `Field` compares by value —
+  declaring class, name and type —, so two `Field` objects of one declaration are one key.
+  A read hands the cache the `Field` objects of one class pair, and a (runtime class,
+  field) pair is met as the same key again whether the next read brings the same `Field`
+  object or another one of the same declaration.
 - **Failures are not cached.** A duplicate `@FieldOrder` index throws a newly built
   `IllegalStateException` on every call: a computation that throws records no entry for its
   own pair. The entries of the superclasses of the failing class that the walk stored before
