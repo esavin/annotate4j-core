@@ -38,11 +38,18 @@ import java.util.concurrent.atomic.LongAdder;
  * value of a field: named after the field ({@code setX}), with one parameter of the type
  * of the field, resolved against the runtime class of the instance. It is looked up once
  * per (runtime class, field) pair and reused by every further read — the next value in
- * the same load tree, a later load, another thread. Without the cache the lookup ran on
- * every read of an array field, of a nested structure field and of a container the loader
- * creates, and once per load tree for every other field. The runtime class is part of the
- * key (issue 11): sibling subclasses may declare their own setter for a field inherited
- * from a common parent.
+ * the same load tree, a later load, another thread. Every read of the loader asks the
+ * cache for it: {@code readField} for each field before the value is read, the readers of
+ * a {@code String}, a nested structure, an array and a map the loader creates for the
+ * value they store, and the field copy of a class switch for the setter of the inheritor.
+ * Without the cache the lookup ran on every read of an array field, of a nested structure
+ * field and of a map the loader created, and once per load tree for every other field.
+ * Not every lookup of a setter goes through the cache: the setter of a list the loader
+ * creates is looked up by {@code readList} itself — by the type {@code List}, not by the
+ * type of the field — on every read that creates the list, and the validators look their
+ * setters up on their own.
+ * The runtime class is part of the key (issue 11): sibling subclasses may declare their
+ * own setter for a field inherited from a common parent.
  * The cache returns the {@link Method}; it never invokes it — the access check of
  * {@code Method.invoke} is made against the caller, so the invocation stays in the class
  * that makes it today. The {@link Method} is shared by every caller of the cache:
@@ -424,7 +431,7 @@ public final class MemberCache {
         InjectionKey key = new InjectionKey(fieldName, valueClass);
         if (!valueClassIsStorable(receiver, valueClass)) {
             // the rule of lifetime: answered by a lookup, without an entry
-            return resolvedInjectionSetter(receiver, key).orElse(null);
+            return countedResolution(receiver, key).orElse(null);
         }
         try {
             return INJECTION_SETTERS.get(receiver)
@@ -481,7 +488,7 @@ public final class MemberCache {
      */
     private static Optional<Method> computeInjectionSetter(Class<?> receiver, InjectionKey key) {
         try {
-            return resolvedInjectionSetter(receiver, key);
+            return countedResolution(receiver, key);
         } catch (ResolveException e) {
             throw new AmbiguousInjection(e);
         }
@@ -492,7 +499,7 @@ public final class MemberCache {
      * {@link #injectionSettersComputed}, for a setter and for "no suitable setter" alike,
      * whether the answer becomes an entry or not. A resolution that throws is not counted.
      */
-    private static Optional<Method> resolvedInjectionSetter(Class<?> receiver, InjectionKey key)
+    private static Optional<Method> countedResolution(Class<?> receiver, InjectionKey key)
             throws ResolveException {
         Optional<Method> setter = resolveInjectionSetter(receiver, key);
         injectionSettersComputed.increment();
@@ -532,8 +539,8 @@ public final class MemberCache {
             return Optional.empty();
         }
         // the most specific candidates: a candidate is dropped when another candidate's
-        // parameter type is a strict subtype of its own; candidates with equal (boxed)
-        // parameter types — e.g. a generic setter and its bridge method — count once
+        // parameter type is a strict subtype of its own; two candidates with equal (boxed)
+        // parameter types count once (see the branch below for when the JDK reports two)
         List<Method> mostSpecific = new ArrayList<>();
         for (Method candidate : candidates) {
             Class<?> candidateType = wrap(candidate.getParameterTypes()[0]);
@@ -549,7 +556,15 @@ public final class MemberCache {
                         lessSpecific = true;
                         break;
                     }
-                    // same boxed parameter type reported twice: keep the first only
+                    // the same (boxed) parameter type reported twice: keep the first only.
+                    // Class.getMethods() reports two such methods when a setter is overridden
+                    // with a covariant return type — the override and the bridge the compiler
+                    // generates for it, e.g. a fluent setX of a subclass that returns the
+                    // subclass. The bridge of a generic setter does not get here: it takes the
+                    // erased type, a strict supertype of the override's parameter, and is dropped
+                    // above as less specific. Nor do two overloads of a primitive and its box,
+                    // equal once wrapped: a value of the box is answered by the exact lookup
+                    // above.
                     if (candidates.indexOf(other) < candidates.indexOf(candidate)) {
                         duplicate = true;
                         break;

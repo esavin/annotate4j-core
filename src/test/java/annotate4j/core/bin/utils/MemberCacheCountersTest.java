@@ -537,10 +537,15 @@ public class MemberCacheCountersTest {
         throw new AssertionError("a parent object outside the instance hierarchy must be rejected");
     }
 
+    /** Every counter of {@link MemberCache} is at zero: the test moved none of them. */
     private static void assertNoCounters() {
         Assert.assertEquals(MemberCache.fieldsComputed.sum(), 0L, "no field array may be computed");
         Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 0L, "no declared field may be examined");
         Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "no field without @FieldOrder may be seen");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L, "no setter may be computed");
+        Assert.assertEquals(MemberCache.setterRequests.sum(), 0L, "the cache may not be asked for a setter");
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no injection setter may be resolved");
+        Assert.assertEquals(MemberCache.injectionSetterRequests.sum(), 0L, "the cache may not be asked for an injection setter");
     }
 
     private static void assertValues(Hierarchy actual, int a, int b, int c) {

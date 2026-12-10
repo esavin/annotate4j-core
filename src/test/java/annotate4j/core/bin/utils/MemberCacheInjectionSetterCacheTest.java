@@ -224,6 +224,57 @@ public class MemberCacheInjectionSetterCacheTest {
     }
 
     /**
+     * The message of an ambiguity lists the candidate signatures sorted, so that the
+     * message is the same whatever order {@code Class.getMethods()} reports the
+     * candidates in. The other ambiguity tests assert that the message mentions each
+     * candidate, and their fixtures declare the overloads in the sorted order already, so
+     * a message that listed the candidates in the order of the lookup passed them. Here
+     * the whole message is asserted, for three fixtures: one that declares its two
+     * overloads in the reverse of the sorted order, and two that declare three overloads
+     * in an order that is neither the sorted one nor its reverse.
+     *
+     * <p>Whether a fixture can tell the sort from the order of the lookup is up to the
+     * JVM: it does so only when {@code Class.getMethods()} reports its candidates
+     * unsorted, and that order is no contract. On JDK 21 and 25 it is the order of the
+     * class file without the coverage agent of the suite and the reverse of it with the
+     * agent, so the two-overload fixture alone can not tell them apart in the suite —
+     * there the JVM reports its candidates sorted —, while each three-overload fixture is
+     * reported unsorted either way. A lookup that lists the candidates unsorted fails
+     * here in the suite, on the three-overload fixtures.
+     */
+    @Test
+    public void testAnAmbiguityListsItsCandidatesSorted() throws Exception {
+        Map<String, Object> injectedVariable = new HashMap<>();
+        injectedVariable.put("value", "a String is both Serializable and Comparable");
+
+        for (Class<?> target : List.of(ReverseAmbiguousTarget.class,
+                RoundaboutAmbiguousTarget.class, RoundaboutAmbiguousTargetToo.class)) {
+            // the candidates as the JDK prints them, in the sorted order
+            List<String> sorted = new ArrayList<>();
+            for (Method candidate : target.getMethods()) {
+                if (candidate.getName().equals("setValue") && candidate.getParameterCount() == 1) {
+                    sorted.add(candidate.toString());
+                }
+            }
+            Assert.assertTrue(sorted.size() >= 2, "precondition: " + target.getName() + " has incomparable overloads");
+            Collections.sort(sorted);
+
+            try {
+                InputStreamLoader.injectVariable(target.getDeclaredConstructor().newInstance(), injectedVariable);
+                Assert.fail("the injection into " + target.getName() + " must fail: the value is assignable to"
+                        + " incomparable setters (issue 27)");
+            } catch (ResolveException e) {
+                Assert.assertEquals(e.getMessage(),
+                        "Ambiguous injection of field 'value' into class " + target.getName()
+                                + ": value of type java.lang.String is assignable to several setters and none of"
+                                + " them is the most specific: " + sorted,
+                        "the whole message of the ambiguity of " + target.getName()
+                                + ", with the candidate signatures in sorted order");
+            }
+        }
+    }
+
+    /**
      * The entry of a key lives in the map of the receiver class and refers to the class of
      * the value, so it is stored only when the value class can never die before the
      * receiver. A class of a class loader of its own as the value class and a JDK class as
@@ -1061,6 +1112,48 @@ public class MemberCacheInjectionSetterCacheTest {
 
         public void setValue(Comparable<?> value) {
             chosen = "comparable: " + value;
+        }
+    }
+
+    /**
+     * Two incomparable overloads accept a {@code String} value — the injection is
+     * ambiguous (issue 27) — declared in the reverse of the sorted order of their
+     * signatures, for the test of that order.
+     */
+    public static class ReverseAmbiguousTarget {
+        public void setValue(Comparable<?> value) {
+        }
+
+        public void setValue(Serializable value) {
+        }
+    }
+
+    /**
+     * Three incomparable overloads accept a {@code String} value, declared neither in
+     * the sorted order of their signatures nor in its reverse, for the test of that
+     * order: the JVM reports these candidates unsorted whether it keeps the order of
+     * the class file or reverses it.
+     */
+    public static class RoundaboutAmbiguousTarget {
+        public void setValue(Comparable<?> value) {
+        }
+
+        public void setValue(Serializable value) {
+        }
+
+        public void setValue(CharSequence value) {
+        }
+    }
+
+    /** Like {@link RoundaboutAmbiguousTarget}, with its overloads declared in another unsorted order. */
+    public static class RoundaboutAmbiguousTargetToo {
+        public void setValue(Serializable value) {
+        }
+
+        public void setValue(Comparable<?> value) {
+        }
+
+        public void setValue(CharSequence value) {
         }
     }
 

@@ -26,8 +26,10 @@ import java.util.Map;
  * field is resolved by reflection once per (runtime class, field) pair, and every further
  * read of the field — the next value in the same load tree, a later load, another thread —
  * reuses it. Without the cache the setter of an array field, of a nested structure field
- * and of a container the loader creates was looked up on every read, and the setter of
- * every other field once per load tree.
+ * and of a map the loader creates was looked up on every read, and the setter of every
+ * other field once per load tree. The setter of a list the loader creates does not come
+ * through the cache: {@code readList} looks it up itself, by the type {@code List} and not
+ * by the type of the field, on every read that creates the list, as it did before.
  *
  * <p>Performance is checked by counters, never by time. The counters are the package-private
  * fields of {@link MemberCache} and are reset before every test. A test that expects exact
@@ -289,21 +291,28 @@ public class MemberCacheSetterCacheTest {
         assertNoCounters();
     }
 
+    /**
+     * Both {@code null} arguments are rejected before anything is touched, by a check of
+     * the lookup itself: the exact message pins that it is this check that throws. By its
+     * class alone the rejection would pass without the check for the field: the lookup
+     * dereferences the field right after, and the message of that {@code NullPointerException}
+     * names the null field too.
+     */
     @Test
     public void testNullArgumentsAreRejected() throws Exception {
         try {
             MemberCache.setter(null, Record.class.getDeclaredField("name"));
             Assert.fail("a null target must be rejected");
         } catch (NullPointerException e) {
-            Assert.assertTrue(e.getMessage().contains("target"),
-                    "the message must name the null argument, was: " + e.getMessage());
+            Assert.assertEquals(e.getMessage(), "target must not be null",
+                    "the message must be the one of the check of the lookup");
         }
         try {
             MemberCache.setter(Record.class, null);
             Assert.fail("a null field must be rejected");
         } catch (NullPointerException e) {
-            Assert.assertTrue(e.getMessage().contains("field"),
-                    "the message must name the null argument, was: " + e.getMessage());
+            Assert.assertEquals(e.getMessage(), "field must not be null",
+                    "the message must be the one of the check of the lookup");
         }
         assertNoCounters();
     }
@@ -612,11 +621,15 @@ public class MemberCacheSetterCacheTest {
         }
     }
 
+    /** Every counter of {@link MemberCache} is at zero: the test moved none of them. */
     private static void assertNoCounters() {
-        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L, "no setter may be computed");
         Assert.assertEquals(MemberCache.fieldsComputed.sum(), 0L, "no field array may be computed");
         Assert.assertEquals(MemberCache.declaredFieldsExamined.sum(), 0L, "no declared field may be examined");
         Assert.assertEquals(MemberCache.unorderedFieldsExamined.sum(), 0L, "no field without @FieldOrder may be seen");
+        Assert.assertEquals(MemberCache.settersComputed.sum(), 0L, "no setter may be computed");
+        Assert.assertEquals(MemberCache.setterRequests.sum(), 0L, "the cache may not be asked for a setter");
+        Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no injection setter may be resolved");
+        Assert.assertEquals(MemberCache.injectionSetterRequests.sum(), 0L, "the cache may not be asked for an injection setter");
     }
 
     /**

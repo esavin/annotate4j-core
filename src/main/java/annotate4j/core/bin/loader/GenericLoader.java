@@ -172,13 +172,16 @@ public abstract class GenericLoader implements Loader, Cloneable {
     /**
      * The setter of the field on the runtime class of the instance, for the reads that can
      * not do without one: the value of a {@code String} field, of an array field, of a
-     * nested structure field, and the container the loader creates. The setter comes from
-     * the cache of {@link MemberCache#setter(Class, Field)}, resolved once per (runtime
-     * class, field) pair; before the cache every single one of these reads looked it up
-     * again.
+     * nested structure field, and of a map the loader creates. The setter comes from the
+     * cache of {@link MemberCache#setter(Class, Field)}, resolved once per (runtime
+     * class, field) pair; before the cache the lookup ran on every read of an array field,
+     * of a nested structure field and of a map the loader created, and once per load tree
+     * for the value of a {@code String} field. The setter of a list the loader creates
+     * does not come through here: {@code readList} looks it up by the type {@code List},
+     * not by the type of the field, on every read that creates the list.
      *
-     * <p>A missing setter must fail the read exactly as the lookup of every single read did
-     * before the cache: the {@code FieldReadException} of the read gets the genuine
+     * <p>A missing setter must fail the read exactly as the reflective lookup did before
+     * the cache: the {@code FieldReadException} of the read gets the genuine
      * {@code NoSuchMethodException} of the JDK as its cause, not an exception built from
      * the cached answer. The cache answers {@code null} only when the reflective lookup
      * throws, so on a cached miss the lookup runs once more and its exception reaches the
