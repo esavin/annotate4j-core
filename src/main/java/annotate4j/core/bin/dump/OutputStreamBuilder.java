@@ -127,8 +127,8 @@ import java.util.Map;
  * caller, so a public getter of a class that only the package of this builder can
  * access is invocable here and nowhere else. A missing getter fails every dump with the
  * exception of a repeated lookup as its cause. The cache rejects a field whose declaring
- * class is not an ancestor of the runtime class of the instance — which only a
- * {@code dump} re-entered on this very builder can bring about; a nested value is
+ * class is not an ancestor of the runtime class of the instance — which arises when {@code instance} is replaced in the middle of a dump, in
+ * practice by a {@code dump} re-entered on this very builder; a nested value is
  * written by a child builder — and such a pair is answered by the lookup by name,
  * uncached, as every site answered before the cache (see {@link #getterOf(Field)}).
  *
@@ -1145,9 +1145,9 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * name.</b> The cache rejects a {@link Field} whose declaring class is not an
      * ancestor of the runtime class of the instance before anything is touched — a rule
      * of lifetime of the cache, which keeps it. The fields of a dump are the ordered
-     * fields of the very instance, so the pair can be rejected only when
-     * {@link #dump(Object)} is re-entered on this builder before the last field of a
-     * dump is written: a subclass may call it from its override of
+     * fields of the very instance, so the pair can be rejected when {@code instance} is replaced before the last field
+     * of a dump is written — in practice when {@link #dump(Object)} is re-entered on this
+     * builder: a subclass may call it from its override of
      * {@link #writeListElement(Field, List, int)} for an element instead of letting
      * {@link #writeContainerElement} hand the element to a child builder. {@code dump}
      * then replaces {@code instance}, and the fields of the outer structure that remain

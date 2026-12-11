@@ -194,8 +194,8 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * is one of the ordered fields of the instance the loader held when {@code load()}
      * began, and the instance does not change before {@code load()} returns: a nested
      * structure and the inheritor of a class switch are loaded by clones. The pair can be
-     * rejected only when {@code load} is re-entered on this loader in the middle of a
-     * structure — a subclass may load an element it created with
+     * rejected when {@code instance} is replaced in the middle of a structure — in
+     * practice when {@code load} is re-entered on this loader: a subclass may load an element it created with
      * {@code load(element, null)} from its override of
      * {@code readContainerEntry(Class, Field)} instead of leaving it to
      * {@code readClassInstance(Class)} and a clone —, which replaces {@code instance}:

@@ -147,8 +147,9 @@ import java.util.concurrent.atomic.LongAdder;
  * the library the field comes from the ordered fields of the very instance, so the
  * check never fires there. It keeps a foreign field out of the map of a class that
  * never dies — {@code String}, {@code Object}, a primitive — where it would keep the
- * class that declares it, and that class's classloader, alive forever. The one way to
- * make it fire — a subclass that re-enters {@code load} on one loader or {@code dump}
+ * class that declares it, and that class's classloader, alive forever. A way to
+ * make it fire — replacing {@code instance} in the middle of a load or a dump, in
+ * practice by a subclass that re-enters {@code load} on one loader or {@code dump}
  * on one builder, so that a site asks for the field of another instance — is answered
  * at the sites, with the lookup by name they ran before the cache: nothing of such a
  * pair reaches the cache.</li>
@@ -446,7 +447,7 @@ public final class MemberCache {
      * {@code FieldsBuilder.buildFields(Object, Object)} answers the same {@code Field}
      * objects for the same class pair — and every further call for the pair returns the
      * same {@link Method}. The cache returns the method, it does not invoke it. Every
-     * call counts in {@link #setterRequests}, the calls that compute and the calls that
+     * call that reaches the cache counts in {@link #setterRequests}, the calls that compute and the calls that
      * reuse alike.
      *
      * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets
@@ -542,7 +543,7 @@ public final class MemberCache {
      * and reused by every further call, and "there is no suitable setter" is a cached
      * answer like any other — unless the class of the value may die before the receiver
      * (see below): such a key is resolved on every call. The cache returns the method,
-     * it does not invoke it. Every call counts in
+     * it does not invoke it. Every call that reaches the cache counts in
      * {@link #injectionSetterRequests}, whatever it answers.
      *
      * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets
@@ -823,7 +824,7 @@ public final class MemberCache {
      * next instance in the same load tree, a later load, another thread. The cache
      * returns the constructor, it does not instantiate: the access check of
      * {@code Constructor.newInstance} is made against the caller, so the instantiation
-     * stays in the class that makes it today. Every call counts in
+     * stays in the class that makes it today. Every call that reaches the cache counts in
      * {@link #constructorRequests}, the calls that resolve and the calls that reuse
      * alike.
      *
@@ -885,7 +886,7 @@ public final class MemberCache {
      * instance, not against the class that declares the field, and looked up with
      * {@link Class#getMethod} once per (target class, field) pair; every further call
      * for the pair returns the same {@link Method}. The cache returns the method, it
-     * does not invoke it. Every call counts in {@link #getterRequests}, the calls that
+     * does not invoke it. Every call that reaches the cache counts in {@link #getterRequests}, the calls that
      * compute and the calls that reuse alike.
      *
      * <p><b>The returned {@link Method} is shared.</b> Every caller of the cache gets

@@ -59,8 +59,8 @@ public class InputStreamLoader extends GenericLoader {
             m = MemberCache.setter(instance.getClass(), f);
         } catch (IllegalArgumentException e) {
             // the field does not belong to the runtime class of the instance: the cache
-            // rejects the pair before anything is touched (see setterOf for the one way
-            // it can happen). The answer is the lookup by name, uncached, as before the
+            // rejects the pair before anything is touched (see setterOf for how it
+            // can happen). The answer is the lookup by name, uncached, as before the
             // cache; a missing setter is reported by the FINE line below
             try {
                 m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
