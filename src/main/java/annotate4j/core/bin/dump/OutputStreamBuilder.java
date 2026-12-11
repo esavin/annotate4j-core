@@ -126,7 +126,11 @@ import java.util.Map;
  * invocation stays in this builder: {@code Method.invoke} checks access against its
  * caller, so a public getter of a class that only the package of this builder can
  * access is invocable here and nowhere else. A missing getter fails every dump with the
- * exception of a repeated lookup as its cause.
+ * exception of a repeated lookup as its cause. The cache rejects a field whose declaring
+ * class is not an ancestor of the runtime class of the instance — which only a
+ * {@code dump} re-entered on this very builder can bring about; a nested value is
+ * written by a child builder — and such a pair is answered by the lookup by name,
+ * uncached, as every site answered before the cache (see {@link #getterOf(Field)}).
  *
  * @author Eugene Savin
  */
@@ -1137,6 +1141,23 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      * the reflective lookup throws, so on a cached miss the lookup runs once more and
      * its exception reaches the {@code catch} of the dump.
      *
+     * <p><b>A field that does not belong to the instance is answered by the lookup by
+     * name.</b> The cache rejects a {@link Field} whose declaring class is not an
+     * ancestor of the runtime class of the instance before anything is touched — a rule
+     * of lifetime of the cache, which keeps it. The fields of a dump are the ordered
+     * fields of the very instance, so the pair can be rejected only when
+     * {@link #dump(Object)} is re-entered on this builder before the last field of a
+     * dump is written: a subclass may call it from its override of
+     * {@link #writeListElement(Field, List, int)} for an element instead of letting
+     * {@link #writeContainerElement} hand the element to a child builder. {@code dump}
+     * then replaces {@code instance}, and the fields of the outer structure that remain
+     * to be written are asked for the instance of the element. Such a pair gets what
+     * every site answered before the cache — the lookup by name against the class of
+     * the instance, uncached: it throws the {@code NoSuchMethodException} into the
+     * {@code catch} of the dump, or it finds a getter of the same name of the other
+     * class, whose value is then written. Nothing is stored for the pair and no counter
+     * of the cache moves.
+     *
      * <p>Only the lookup lives here. {@code invoke} stays at the sites that call this
      * method, in this class: {@code Method.invoke} checks access against its caller.
      *
@@ -1146,7 +1167,15 @@ public class OutputStreamBuilder implements DumpBuilder, Cloneable {
      *         runtime class has no getter for the field
      */
     private Method getterOf(Field f) throws NoSuchMethodException {
-        Method getter = MemberCache.getter(instance.getClass(), f);
+        Method getter;
+        try {
+            getter = MemberCache.getter(instance.getClass(), f);
+        } catch (IllegalArgumentException e) {
+            // the field does not belong to the runtime class of the instance (see the
+            // comment above): the lookup by name, uncached, as before the cache — it
+            // throws the NoSuchMethodException of the JDK into the catch of the dump
+            return ReflectionHelper.getGetter(instance.getClass(), f);
+        }
         if (getter == null) {
             // a cached miss: the lookup throws the NoSuchMethodException of the JDK
             getter = ReflectionHelper.getGetter(instance.getClass(), f);

@@ -392,6 +392,13 @@ declare its fields. Three rules of the cache keep that true:
     anything is touched (`IllegalArgumentException`) — the same check, in one private
     method, that `setter` applies. An entry of a foreign field in the map of a class
     that never dies would pin the class that declares it, and that class's class loader.
+    On every path of the library the field is one of the ordered fields of the very
+    instance. The pair can be rejected only when `OutputStreamBuilder.dump` is re-entered
+    on the same builder — a subclass calling it from its `writeListElement` hook for an
+    element instead of leaving the element to a child builder —, and `getterOf` answers
+    the rejection with the lookup by name, uncached: what every site did before the
+    cache, the `FieldWriteException` of a missing getter or a getter of the same name
+    of the other class.
   - *A cached miss fails exactly as the lookup did.* "No getter" is a cached answer.
     `getterOf` repeats the reflective lookup on that path, so the genuine
     `NoSuchMethodException` of the JDK — not an exception built from the cached answer —

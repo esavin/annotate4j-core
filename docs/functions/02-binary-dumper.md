@@ -118,6 +118,7 @@ structure read with the loader can be written back in the same layout.
 - src/main/java/annotate4j/core/bin/utils/ReflectionHelper.java - JavaBean getter lookup
 - src/test/java/annotate4j/core/bin/utils/MemberCacheGetterCacheTest.java - TestNG test: the getter of a field is resolved once per (runtime class, field) pair — a thousand dumps of a structure with a field of every kind, each of the fifteen sites with a field kind of its own, three racing structures dumped by four threads — every site asks the cache for every value it reads, a missing getter is resolved once and fails every dump, a structure with a field of every kind round-trips, and the lookup itself rejects a field that does not belong to the target class and gives a hidden class (JEP 371) a map of its own
 - src/test/java/annotate4j/core/tests/dump/GetterCacheMissingGetterTest.java - TestNG test: a missing getter fails each of the fifteen failure paths of the dumper with the same message and the genuine `NoSuchMethodException` cause — thrown by the lookup itself, a distinct object per dump
+- src/test/java/annotate4j/core/tests/dump/GetterCacheReentrantDumpTest.java - TestNG test: a dump re-entered on the same builder — a subclass calls `dump(element)` from `writeListElement` instead of leaving the element to a child builder — makes the remaining fields of the outer structure be asked for the instance of the element; the cache rejects the pair, and the site answers with the lookup by name, uncached, exactly as the base of stage B did: the `FieldWriteException` of a missing getter with the genuine cause, or the value of a getter of the same name of the element class
 - src/test/java/annotate4j/core/bin/dump/PackagePrivateGetterDumpTest.java - TestNG test: the invocation of a getter stays in the package of the dumper — a public getter declared by a package-private class of `annotate4j.core.bin.dump` is invoked by every write that reads a value, which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/tests/utils/PublicApiNullSafetyTest.java - TestNG test: the builder rejects a `null` stream in the constructor
 - src/test/java/annotate4j/core/tests/roundtrip/ListElementHookRoundTripTest.java - TestNG test: a two-slot entry (the constant-pool model) occupies two positions through `addListElement` / `writeListElement`, sized and until-EOF alike, and round-trips; the plain dumper rejects the placeholder
@@ -297,7 +298,12 @@ every field kind, and by `checkContainerSize` for a sized container, which reads
 value before the writer does. Before the cache the fifteen call sites ran
 `ReflectionHelper.getGetter(instance.getClass(), f)` — `Class.getMethod` and the building
 of the name — for every value. The invocation of the getter stays in `OutputStreamBuilder`,
-which the access check of `Method.invoke` requires of the caller. Two lookups are not
+which the access check of `Method.invoke` requires of the caller. The cache rejects a field
+whose declaring class is not an ancestor of the runtime class of the instance — a pair that
+only a `dump` re-entered on the same builder can produce, since a nested value is written by
+a child builder — and `getterOf` answers the rejection with the lookup by name, uncached, as
+every site answered before the cache: the `FieldWriteException` of a missing getter, or a
+getter of the same name of the other class. Two lookups are not
 (class, field) lookups and stay as they were: the getter of a counter field, looked up by
 its name in `getSkipBytes(Field f)` and `getExpectedContainerSize(Field f, ContainerSize cs)`.
 
