@@ -472,16 +472,17 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * loader.
      *
      * <p>The constructor comes from the cache of
-     * {@link MemberCache#noArgConstructor(Class)}, resolved once per class and reused by
-     * every further nested instance; before the cache the lookup ran for every nested
-     * instance of every load. The instantiation itself stays here:
-     * {@code Constructor.newInstance} checks access against its caller, and the caller
-     * has to be the loader — a package-private constructor, or a constructor of a
-     * package-private class, is invocable from the package of the loader and from there
-     * alone, and nothing is made accessible (decision K6). A constructor that throws, an
-     * abstract class, a non-public class, an inaccessible constructor: the same
-     * {@code InvocationTargetException}, {@code InstantiationException},
-     * {@code IllegalAccessException} causes as before the cache.
+     * {@link MemberCache#noArgConstructor(Class)}: one value per class — at most one
+     * computation per racing thread —, reused by every further nested instance; before
+     * the cache the lookup ran for every nested instance of every load. The
+     * instantiation itself stays here: {@code Constructor.newInstance} checks access
+     * against its caller, and the caller has to be the loader — a package-private
+     * constructor, or a constructor of a package-private class, is invocable from the
+     * package of the loader and from there alone, and nothing is made accessible
+     * (decision K6). A constructor that throws, an abstract class, a non-public class,
+     * an inaccessible constructor: the same {@code InvocationTargetException},
+     * {@code InstantiationException}, {@code IllegalAccessException} causes as before
+     * the cache.
      *
      * <p>A missing constructor must fail the load exactly as the reflective lookup did
      * before the cache: the {@code FieldReadException} gets the genuine

@@ -23,12 +23,13 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
      * without races on the injected values (issue 13).
      *
      * <p>The inheritor is created through its no-argument constructor, which comes from
-     * the cache of {@link MemberCache#noArgConstructor(Class)}: resolved once per class
-     * and reused by every further switch to it, where the lookup used to run for every
-     * instance. The instantiation itself stays here — {@code Constructor.newInstance}
-     * checks access against its caller — and so does the failure: a class without a
-     * no-argument constructor, an abstract class, an inaccessible constructor and a
-     * constructor that throws fail every switch with the same {@link ResolveException}
+     * the cache of {@link MemberCache#noArgConstructor(Class)}: one value per class —
+     * at most one computation per racing thread —, reused by every further switch to
+     * it, where the lookup used to run for every instance. The instantiation itself
+     * stays here — {@code Constructor.newInstance} checks access against its caller —
+     * and so does the failure: a class without a no-argument constructor, an abstract
+     * class, an inaccessible constructor and a constructor that throws fail every
+     * switch with the same {@link ResolveException}
      * and the same cause as before the cache; on a cached miss the lookup runs once
      * more, so that the {@code NoSuchMethodException} of the JDK itself is the cause.
      */
@@ -66,9 +67,10 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
             throw new ResolvedClassNotFoundException(object.getClass().getName(), key);
         }
         try {
-            // the constructor comes from the cache of MemberCache.noArgConstructor,
-            // resolved once per class; the instantiation stays here, because
-            // Constructor.newInstance checks access against its caller
+            // the constructor comes from the cache of MemberCache.noArgConstructor:
+            // one value per class, at most one computation per racing thread; the
+            // instantiation stays here, because Constructor.newInstance checks
+            // access against its caller
             Constructor<?> constructor = MemberCache.noArgConstructor(clazz);
             if (constructor == null) {
                 // a cached miss: the lookup throws the NoSuchMethodException of the JDK

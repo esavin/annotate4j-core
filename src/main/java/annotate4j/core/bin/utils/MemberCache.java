@@ -346,9 +346,11 @@ public final class MemberCache {
      * computations, and a pair is computed once, by whoever asks for it first — so it
      * can not tell a caller that asks the cache for every value from one that resolves
      * the setter by itself and never asks; both leave the same number behind. This
-     * counter counts the asks: every site of the loader asks the cache for every
-     * value, so a warm load computes nothing and asks all the same, and the tests pin
-     * that with lower bounds on this counter. The increment is one uncontended
+     * counter counts the asks: every site of the loader that resolves the setter of a
+     * field asks the cache for every value — not the setter of a list the loader
+     * creates, which {@code readList} looks up by itself, as the class comment says —,
+     * so a warm load computes nothing and asks all the same, and the tests pin that
+     * with lower bounds on this counter. The increment is one uncontended
      * {@link LongAdder} increment on the hot path: nothing is locked, nothing is
      * allocated.
      */
@@ -385,14 +387,15 @@ public final class MemberCache {
      * before the cache — a {@code null} argument — does not.
      *
      * <p>Why a second counter beside {@link #constructorsComputed}: that one counts the
-     * lookups, and a class is resolved once, by whoever asks for it first — so it can
-     * not tell a site that instantiates a nested structure by itself and never asks the
-     * cache from one that asks; both leave the same number behind. This counter counts
-     * the asks: both sites that instantiate — the loader and the class switcher — ask
-     * the cache for every nested instance, so a warm load resolves nothing and asks all
-     * the same, and the tests pin that with lower bounds on this counter. The increment
-     * is one uncontended {@link LongAdder} increment on the hot path: nothing is
-     * locked, nothing is allocated.
+     * lookups, and a class has one value — computed at most once per racing thread —,
+     * so it can not tell a site that instantiates a nested structure by itself and
+     * never asks the cache from one that asks; both leave the same number behind. This
+     * counter counts the asks: both sites that instantiate ask the cache on every use
+     * — the loader for every nested instance, the class switcher for every instance of
+     * an inheritor —, so a warm load resolves nothing and asks all the same, and the
+     * tests pin that with lower bounds on this counter. The increment is one
+     * uncontended {@link LongAdder} increment on the hot path: nothing is locked,
+     * nothing is allocated.
      */
     static final LongAdder constructorRequests = new LongAdder();
     /**
@@ -803,9 +806,9 @@ public final class MemberCache {
      * itself declares that takes no parameter, whatever its accessibility — public,
      * protected, package-private or private — which is exactly what
      * {@code clazz.getDeclaredConstructor()} answers; {@code null} when the class declares
-     * none. The lookup that {@code GenericLoader.readNestedClassInstance} and
-     * {@code ClassSwitcherImpl.switchClass} ran for every nested instance before the
-     * cache is unchanged and lives here now.
+     * none. The lookup that {@code GenericLoader.readNestedClassInstance} ran for every
+     * nested instance and {@code ClassSwitcherImpl.switchClass} for every instance of
+     * an inheritor before the cache is unchanged and lives here now.
      *
      * <p>The constructor is looked up when the class is met for the first time, and the
      * answer is reused by every further nested instance — the next instance in the same
