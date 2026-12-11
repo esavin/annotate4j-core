@@ -630,6 +630,10 @@ public class MemberCacheSetterCacheTest {
         Assert.assertEquals(MemberCache.setterRequests.sum(), 0L, "the cache may not be asked for a setter");
         Assert.assertEquals(MemberCache.injectionSettersComputed.sum(), 0L, "no injection setter may be resolved");
         Assert.assertEquals(MemberCache.injectionSetterRequests.sum(), 0L, "the cache may not be asked for an injection setter");
+        Assert.assertEquals(MemberCache.constructorsComputed.sum(), 0L, "no constructor may be resolved");
+        Assert.assertEquals(MemberCache.constructorRequests.sum(), 0L, "the cache may not be asked for a constructor");
+        Assert.assertEquals(MemberCache.gettersComputed.sum(), 0L, "no getter may be resolved");
+        Assert.assertEquals(MemberCache.getterRequests.sum(), 0L, "the cache may not be asked for a getter");
     }
 
     /**
