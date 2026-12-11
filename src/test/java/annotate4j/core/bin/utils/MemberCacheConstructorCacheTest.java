@@ -50,6 +50,16 @@ import java.util.List;
  * instance, by a lower bound: a change that asks the cache once more passes, a site that
  * bypasses the cache fails. Each test states its bound and the sites it counts.
  *
+ * <p><b>What the counters can not see.</b> They tell a site that never asks the cache
+ * from one that asks; they can not tell a site that asks and then looks the constructor
+ * up by itself anyway. A mutant of {@code readNestedClassInstance} that calls
+ * {@code Class.getDeclaredConstructor()} right after
+ * {@code MemberCache.noArgConstructor} passes every test of the suite: the ask is
+ * counted, the class is resolved once, and a class without a constructor fails the same
+ * way. The code is right — both sites use what the cache answers and look nothing up
+ * but on the path of a cached miss —; nothing in the suite fails if the lookup returns
+ * to a site, so only the measurement of the load time on the stand guards against it.
+ *
  * <p>What the cache must not change is pinned beside the counters. A class without a
  * no-argument constructor fails every load and every class switch with the same message and
  * the genuine {@code NoSuchMethodException} of the JDK as the cause — the miss is a cached
