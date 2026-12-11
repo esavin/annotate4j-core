@@ -109,9 +109,9 @@ injects the values through the JavaBean setters.
   `setMaxContainerElements(long)` (default `GenericLoader.DEFAULT_MAX_CONTAINER_ELEMENTS`,
   no limit) caps every sized container — arrays, lists and maps alike.
 - Nested structure classes are instantiated recursively through their no-argument
-  constructor, which is resolved by reflection once per class (`MemberCache.noArgConstructor`)
-  and reused by every further nested instance (loader performance plan, stage B); the
-  loader clones itself over the
+  constructor, which comes from `MemberCache.noArgConstructor` — one value per class, at
+  most one computation per racing thread — and is reused by every further nested instance
+  (loader performance plan, stage B); the loader clones itself over the
   same `DataInput`, so the stream position is shared. `GenericLoader` implements `Cloneable`
   and `clone()` delegates to `super.clone()`, so the clone keeps the runtime class of the
   loader — a subclass with overridden read methods also handles the nested structures
@@ -213,7 +213,8 @@ injects the values through the JavaBean setters.
 - src/test/java/annotate4j/core/bin/utils/MemberCacheInjectionSetterCacheTest.java - TestNG test: the setter of an injected value is resolved once per (receiver class, field name, value class) — a thousand nested instances without the setter, a thousand loads of classes that accept it, four threads injecting eight value classes into a class that accepts them, a class without the setter and an ambiguous one — an ambiguous injection throws anew on every call, every injection asks the cache for the setter of every key (a class that accepts the value, a class without a setter, a hidden value class), and a value class that may outlive the receiver (a class of another loader, a weak hidden class or an array of one) is answered without an entry
 - src/test/java/annotate4j/core/bin/utils/MemberCacheSetterCacheTest.java - TestNG test: the setter of a field is resolved once per (runtime class, field) pair — one load tree, a thousand load trees, a class switch, sibling subclasses, four threads racing seven structure classes, three `Field` objects of one declaration as one key — every site that resolves a setter asks the cache for every value (every field read, and again the readers of a `String`, a nested structure, an array and a map field the loader creates, and the field copy of a class switch), and the lookup rejects a field that does not belong to the target class
 - src/test/java/annotate4j/core/bin/utils/RacingRounds.java - test helper: rounds of racing threads for the concurrency tests of the core (the dumper's among them), every round released only when all threads have arrived and are spinning, so that the threads really meet on a cold key or class
-- src/test/java/annotate4j/core/bin/utils/MemberCacheConstructorCacheTest.java - TestNG test: the no-argument constructor of a structure class is resolved once per class — a thousand nested instances, a thousand class switches, four threads racing four structures — and every site that instantiates asks the cache for every nested instance (the load of a nested structure, the class switch); a class without a no-argument constructor fails every load and every class switch with the genuine `NoSuchMethodException` cause, with the miss resolved once; an abstract class, a non-public class, a non-public constructor and a constructor that throws fail as before the cache; the lookup itself answers what `Class.getDeclaredConstructor()` answers, for a hidden class (JEP 371) included, and rejects a `null` argument
+- src/test/java/annotate4j/core/bin/utils/MemberCacheConstructorCacheTest.java - TestNG test: the no-argument constructor of a structure class has one value per class — at most one computation per racing thread; a thousand nested instances, a thousand class switches, four threads racing four structures — and every site that instantiates asks the cache on every use (the load of a nested structure for every nested instance, the class switch for every instance of an inheritor); a class without a no-argument constructor fails every load and every class switch with the genuine `NoSuchMethodException` cause, with the miss resolved once; an abstract class, a non-public class, a non-public constructor and a constructor that throws fail as before the cache; the lookup itself answers what `Class.getDeclaredConstructor()` answers, for a hidden class (JEP 371) included, and rejects a `null` argument
+- src/test/java/annotate4j/core/bin/utils/PackagePrivateConstructorSwitchTest.java - TestNG test: the instantiation of the inheritor of a class switch stays in the class switcher — a structure switched to an inheritor with a package-private no-argument constructor loads in the package of the class switcher and would fail with an access error from a class of another package, and the frame below `Constructor.newInstance` on the stack trace of a constructor that throws is `ClassSwitcherImpl.switchClass`, which a call moved into any other class would fail
 - src/test/java/annotate4j/core/bin/loader/PackagePrivateConstructorLoadTest.java - TestNG test: the instantiation of a nested structure stays in the package of the loader — a nested structure whose public class has a package-private no-argument constructor is instantiated by the loader, which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/bin/loader/PackagePrivateSetterLoadTest.java - TestNG test: the invocation of a setter stays in the package of the loader — a public setter declared by a package-private class of `annotate4j.core.bin.loader` is invoked by every read that invokes a setter (a number, a `String`, a nested structure, an array, a map the loader creates, an injected value), which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/tests/loader/SetterCacheMissingSetterTest.java - TestNG test: a missing setter fails every path (String, nested structure, array, Map, the field copy of a class switch) with the same message and the genuine `NoSuchMethodException` cause — thrown by the lookup itself, a distinct object per failure — and is logged at `FINE` once per field read while a pre-initialized container is filled in place
@@ -316,12 +317,12 @@ cache.
 
 A nested structure is instantiated by `GenericLoader.readNestedClassInstance(Class)`: the
 no-argument constructor of the class, public or not, comes from
-`MemberCache.noArgConstructor(Class)`, looked up by reflection once per class and reused by
-every further nested instance — in the same load tree, in a later load, from any thread
-(loader performance plan, stage B); before the cache the lookup ran for every nested
-instance of every load. The instantiation stays in the loader, because
-`Constructor.newInstance` checks access against its caller. A class without a no-argument
-constructor fails every load with the same
+`MemberCache.noArgConstructor(Class)` — one value per class, at most one computation per
+racing thread — and is reused by every further nested instance — in the same load tree,
+in a later load, from any thread (loader performance plan, stage B); before the cache the
+lookup ran for every nested instance of every load. The instantiation stays in the loader,
+because `Constructor.newInstance` checks access against its caller. A class without a
+no-argument constructor fails every load with the same
 `FieldReadException("Can not instantiate new instance of ... class")` and the same
 `NoSuchMethodException` cause as without the cache — the miss is a cached answer, the
 failure is repeated by every load —, and an abstract class, a non-public class, a

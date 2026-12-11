@@ -219,12 +219,34 @@ declare its fields. Three rules of the cache keep that true:
   returned from the cache, answered without an entry or thrown as an ambiguity. The two
   kinds of counters exist because the counters of the computations can not see a caller that
   resolves a member by itself and never asks the cache — the key is still computed once, by
-  whoever asks for it first —, while the counters of the requests can: every site of the
-  loader, of the class switcher and of the dumper asks the cache for every value and for
-  every nested instance, so a warm load or dump computes nothing and asks all the
-  same, and the tests pin that by lower bounds on the request counters. A call rejected
-  before the cache (`null` arguments, a field that does not belong to the target class)
-  moves no counter.
+  whoever asks for it first —, while the counters of the requests can: every site that goes
+  through a cache asks it on every use, so a warm load or dump computes nothing and asks all
+  the same, and the tests pin that by lower bounds on the request counters. Which sites go
+  through a cache, each on every use:
+  - the setter of a field — `readField` for every field read, and again `readString`,
+    `readClassInstance(Field)`, `readArray`, `readMap` when it created the container and the
+    field copy of `CastHelperImpl.cast` for the value they store;
+  - the setter of an injected value — `InputStreamLoader.injectVariable` for every value it
+    injects;
+  - the no-argument constructor — `GenericLoader.readNestedClassInstance` for every nested
+    instance and `ClassSwitcherImpl.switchClass` for every instance of an inheritor;
+  - the getter of a field — the fifteen sites of `OutputStreamBuilder`, all through
+    `getterOf(Field)`, for every value they read.
+  A cached miss is the one case in which such a site looks the member up itself: it repeats
+  the reflective lookup on that path, as the bullets on a cached miss below say. Other
+  lookups go through no cache at all, and no request counter counts them: the setter of a
+  list the loader creates, which `readList` looks up by `List.class` — not by the type of
+  the field — on every read that creates the list; the getters of the loader that are
+  looked up by name, with no `Field` in hand — of a `List` and of a `Map` it fills
+  (`readList`, `readMap`), of the counter field of `ContainerSize` and of `SkipBytes`
+  (`getContainerReadSpec`, `getSkipBytes`) and of the source of an `@Inject`
+  (`InputStreamLoader.load`) — and the getter of the field copy of a class switch
+  (`CastHelperImpl.cast`); the two getters of a counter field in the dumper
+  (`getExpectedContainerSize`, `getSkipBytes`), by name as well; the lookups of
+  `ReflectionHelper` itself; and those of the validators, which run on no load or dump
+  path: getters and setters by name, and constructors by class, which they instantiate
+  themselves. A call rejected before the cache (`null` arguments, a field that does not
+  belong to the target class) moves no counter.
 - **The setter of a field.** `setter(target, field)` returns the public method named after
   the field (`setX`, built by `ReflectionHelper.getSetterName`) with one parameter of the
   type of the field, resolved against `target` — the runtime class of the instance, not the
@@ -306,6 +328,12 @@ declare its fields. Three rules of the cache keep that true:
   invocable from the package of the loader and is not from `MemberCache` —
   `src/test/java/annotate4j/core/bin/loader/PackagePrivateConstructorLoadTest.java`
   loads a nested structure whose public class has a package-private constructor.
+  `ClassSwitcherImpl` is in the package of `MemberCache`, where such a constructor
+  tells no caller apart, so the call of the switcher is pinned by name:
+  `src/test/java/annotate4j/core/bin/utils/PackagePrivateConstructorSwitchTest.java`
+  finds `ClassSwitcherImpl.switchClass` right below `Constructor.newInstance` on the
+  stack trace of a constructor that throws, and loads a switch to an inheritor with a
+  package-private constructor, which a caller of another package fails.
   Nothing is made accessible (decision K6 of the plan): an abstract class, a
   non-public class, an inaccessible constructor and a constructor that throws fail
   with the same `InstantiationException`, `IllegalAccessException` and
@@ -414,10 +442,10 @@ by an inheritor.
 
 A nested instance is created by `GenericLoader.readNestedClassInstance(Class)`: the
 no-argument constructor of the class comes from `MemberCache.noArgConstructor(Class)`
-(the "Reflection caches" component above), resolved once per class and reused by every
-nested instance; before the cache the lookup ran for every nested instance of every
-load. The instantiation itself stays in the loader, which the access check of
-`Constructor.newInstance` requires of the caller.
+(the "Reflection caches" component above): one value per class — at most one computation
+per racing thread —, reused by every nested instance; before the cache the lookup ran for
+every nested instance of every load. The instantiation itself stays in the loader, which
+the access check of `Constructor.newInstance` requires of the caller.
 
 Setters are resolved once per (runtime class, `Field`) pair by `MemberCache.setter(Class, Field)`
 (the "Reflection caches" component above). `InputStreamLoader.readField` asks it for the field
@@ -710,11 +738,14 @@ the class does not directly implement `HasSubclass` or its deprecated predecesso
 `hs.getSubclass()`, and
 if `InheritorNotFoundException` is raised it consults the configured
 `List<ExternalClassProvider>` (`setExternalClassProviders`). The inheritor is instantiated
-through its no-argument constructor, resolved by `MemberCache.noArgConstructor(Class)` once
-per class — before the cache the lookup ran for every instance of an inheritor —; the
-instantiation itself stays in `ClassSwitcherImpl`, because the access check of
-`Constructor.newInstance` is made against the caller. The injection map arrives as a
-method parameter and is used only within the call: `ClassSwitcherImpl` keeps no per-call state
+through its no-argument constructor, which comes from `MemberCache.noArgConstructor(Class)`
+— one value per class, at most one computation per racing thread; before the cache the
+lookup ran for every instance of an inheritor —; the instantiation itself stays in
+`ClassSwitcherImpl`, because the access check of `Constructor.newInstance` is made against
+the caller —
+`src/test/java/annotate4j/core/bin/utils/PackagePrivateConstructorSwitchTest.java` pins
+that call to `ClassSwitcherImpl.switchClass`. The injection map arrives as a method
+parameter and is used only within the call: `ClassSwitcherImpl` keeps no per-call state
 (the map field was removed, issue 13), so one switcher instance can be shared by the whole
 loader clone tree — and by concurrent loads — without races on the injected values.
 `CastHelperImpl.cast(parent, inheritor)`
