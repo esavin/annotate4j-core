@@ -225,21 +225,24 @@ public class MemberCacheConstructorCacheTest {
     /**
      * The same on the load path: the {@code ResolveException} of the switch reaches the
      * caller of the load wrapped in a {@code FieldReadException}, with the same message as
-     * before the cache and the genuine cause at the bottom.
+     * before the cache and the genuine cause at the bottom. The structure is one of this
+     * test's own, {@link NoConstructorLoadSwitchRoot} and {@link NoConstructorLoadChild}:
+     * {@link NoConstructorChild} belongs to the test that counts the resolutions of the
+     * switch, and a load of this test must not resolve its constructor first.
      */
     @Test
     public void testALoadThatSwitchesToAnInheritorWithoutANoArgConstructorFailsTheSameWay() throws Exception {
         // the stream carries the selector of the root, read before the switch
         byte[] data = {0, 0, 0, 5};
-        FieldReadException failure = failureOf(data, new NoConstructorSwitchRoot());
+        FieldReadException failure = failureOf(data, new NoConstructorLoadSwitchRoot());
         Assert.assertEquals(failure.getMessage(), ResolveException.class.getName()
-                        + ": Can not instantiate new instance of " + NoConstructorChild.class.getName() + " class",
+                        + ": Can not instantiate new instance of " + NoConstructorLoadChild.class.getName() + " class",
                 "the load wraps the ResolveException of the switch as it is");
         Assert.assertTrue(failure.getCause() instanceof ResolveException,
                 "the cause must be the ResolveException of the switch, was: " + failure.getCause());
         Assert.assertEquals(failure.getCause().getMessage(),
-                "Can not instantiate new instance of " + NoConstructorChild.class.getName() + " class");
-        assertReflectiveCause(failure.getCause(), NoConstructorChild.class);
+                "Can not instantiate new instance of " + NoConstructorLoadChild.class.getName() + " class");
+        assertReflectiveCause(failure.getCause(), NoConstructorLoadChild.class);
     }
 
     /**
@@ -405,7 +408,7 @@ public class MemberCacheConstructorCacheTest {
                 "and returned as it is: the cache makes nothing accessible (decision K6)");
         Assert.assertNotNull(MemberCache.noArgConstructor(AbstractNested.class),
                 "an abstract class has a no-argument constructor all the same — it can not be instantiated, that is all");
-        assertNoConstructor(NoConstructor.class, "a class that declares a constructor with an argument only");
+        assertNoConstructor(DirectWithArgument.class, "a class that declares a constructor with an argument only");
         assertNoConstructor(RacingStructure.class, "an interface");
         assertNoConstructor(int.class, "a primitive");
         assertNoConstructor(int[].class, "an array class");
@@ -764,7 +767,11 @@ public class MemberCacheConstructorCacheTest {
         }
     }
 
-    /** A root whose nested structure has no no-argument constructor. */
+    /**
+     * A root whose nested structure has no no-argument constructor. Belongs to
+     * {@link #testAClassWithoutANoArgConstructorFailsOnEveryLoad} alone, with
+     * {@link NoConstructor}: that test counts the resolutions of the miss.
+     */
     public static class NoConstructorRoot {
         @FieldOrder(index = 1)
         private NoConstructor nested;
@@ -778,7 +785,11 @@ public class MemberCacheConstructorCacheTest {
         }
     }
 
-    /** Declares one constructor, with an argument: there is no no-argument constructor. */
+    /**
+     * Declares one constructor, with an argument: there is no no-argument constructor.
+     * Asked by {@link #testAClassWithoutANoArgConstructorFailsOnEveryLoad} alone — by
+     * no direct call of the lookup —, so that the miss is cold when that test counts.
+     */
     public static class NoConstructor {
         @FieldOrder(index = 1)
         private int value;
@@ -796,7 +807,12 @@ public class MemberCacheConstructorCacheTest {
         }
     }
 
-    /** The root of the switch test of the missing constructor: switched to {@link NoConstructorChild}. */
+    /**
+     * The root of the switch test of the missing constructor: switched to
+     * {@link NoConstructorChild}. The two belong to
+     * {@link #testAClassSwitchToAnInheritorWithoutANoArgConstructorFailsOnEverySwitch}
+     * alone: that test counts the resolutions of the miss of the inheritor.
+     */
     public static class NoConstructorSwitchRoot implements HasSubclass<NoConstructorSwitchRoot> {
         @FieldOrder(index = 1)
         private int selector;
@@ -820,12 +836,64 @@ public class MemberCacheConstructorCacheTest {
         }
     }
 
-    /** The inheritor the switch of the missing-constructor test can not instantiate. */
+    /**
+     * The inheritor the switch of the missing-constructor test can not instantiate.
+     * Asked by {@link #testAClassSwitchToAnInheritorWithoutANoArgConstructorFailsOnEverySwitch}
+     * alone: its miss is resolved once, by that test, and by nothing before it.
+     */
     public static class NoConstructorChild extends NoConstructorSwitchRoot {
         @FieldOrder(index = 2)
         private int own;
 
         public NoConstructorChild(int own) {
+            this.own = own;
+        }
+
+        public int getOwn() {
+            return own;
+        }
+
+        public void setOwn(int own) {
+            this.own = own;
+        }
+    }
+
+    /**
+     * The root of the load-path test of the missing constructor: switched to
+     * {@link NoConstructorLoadChild}. A structure of its own, the same as
+     * {@link NoConstructorSwitchRoot} in every part but the name: the load of this root
+     * must not warm the constructor of {@link NoConstructorChild}, whose resolutions
+     * another test counts.
+     */
+    public static class NoConstructorLoadSwitchRoot implements HasSubclass<NoConstructorLoadSwitchRoot> {
+        @FieldOrder(index = 1)
+        private int selector;
+
+        public int getSelector() {
+            return selector;
+        }
+
+        public void setSelector(int selector) {
+            this.selector = selector;
+        }
+
+        @Override
+        public Class<? extends NoConstructorLoadSwitchRoot> getSubclass() {
+            return NoConstructorLoadChild.class;
+        }
+
+        @Override
+        public Collection<Class<? extends NoConstructorLoadSwitchRoot>> getSubclasses() {
+            return List.of(NoConstructorLoadChild.class);
+        }
+    }
+
+    /** The inheritor the load-path test of the missing constructor switches to and can not instantiate. */
+    public static class NoConstructorLoadChild extends NoConstructorLoadSwitchRoot {
+        @FieldOrder(index = 2)
+        private int own;
+
+        public NoConstructorLoadChild(int own) {
             this.own = own;
         }
 
@@ -961,6 +1029,17 @@ public class MemberCacheConstructorCacheTest {
      * its constructor is resolved by the test that asks for it and by nothing else.
      */
     public static class Direct {
+    }
+
+    /**
+     * A class of its own for the direct calls of the lookup, like {@link Direct}: it
+     * declares one constructor, with an argument, so there is no no-argument constructor.
+     * Asked for here and in no test that counts; {@link NoConstructor} stays cold for
+     * the test that counts the resolutions of its miss on the load path.
+     */
+    public static class DirectWithArgument {
+        public DirectWithArgument(int value) {
+        }
     }
 
     /**
