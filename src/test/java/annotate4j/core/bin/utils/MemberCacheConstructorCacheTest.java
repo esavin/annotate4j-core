@@ -26,9 +26,10 @@ import java.util.List;
 
 /**
  * Counters of the constructor cache (loader performance plan, task B.3): the
- * no-argument constructor of a structure class is resolved by reflection once per class
- * and reused by every further nested instance — the next instance in the same load tree,
- * a later load, another thread. Without the cache
+ * no-argument constructor of a structure class is resolved by reflection into one cached
+ * value per class — at most one resolution per racing thread — and reused by every
+ * further nested instance — the next instance in the same load tree, a later load,
+ * another thread. Without the cache
  * {@code GenericLoader.readNestedClassInstance} ran {@code Class.getDeclaredConstructor()}
  * for every nested instance of every load, and {@code ClassSwitcherImpl.switchClass} for
  * every instance of an inheritor.
@@ -40,9 +41,10 @@ import java.util.List;
  * by no other test method either, so the numbers hold in any test order.
  *
  * <p>{@code constructorsComputed} counts the resolutions and {@code constructorRequests}
- * the asks. A class is resolved once, by whoever asks for it first, so the counter of the
- * resolutions can not tell a site that instantiates a nested structure by itself and never
- * asks the cache from one that asks: both leave one resolution behind. The counter of the
+ * the asks. A class has one value, computed by whoever asks for it first — under a race,
+ * once per racing thread at most —, so the counter of the resolutions can not tell
+ * a site that instantiates a nested structure by itself and never asks the cache from one
+ * that asks: both leave the same number behind. The counter of the
  * requests can: both sites that instantiate — {@code readNestedClassInstance} and
  * {@code ClassSwitcherImpl.switchClass} — are therefore pinned to ask the cache for every
  * instance, by a lower bound: a change that asks the cache once more passes, a site that
