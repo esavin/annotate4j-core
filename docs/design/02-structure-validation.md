@@ -211,11 +211,12 @@ implements `HasSubclass` (or its deprecated predecessor `HasInheritor`), each cl
 When `checkNoArgConstructors` is set (load validation, issue 21), every resolved nested
 type that passes the structure recursion — a nested structure field, a `List`/`Map` entry,
 an array component — is additionally checked by `checkNoArgConstructor`: the loader creates
-every nested object through `getDeclaredConstructor().newInstance()`
-(`GenericLoader.readNestedClassInstance`, invoked without `setAccessible`), so the nested
-type must be a concrete public class with a public no-arg constructor. A missing no-arg
-constructor or an abstract class raises `ValidationInstantiationException` (the loader
-would fail with `NoSuchMethodException` / `InstantiationException`); a non-public
+every nested object through the no-argument constructor of its class — what
+`getDeclaredConstructor()` answers, kept by `MemberCache.noArgConstructor` as one value per
+class — and instantiates it without `setAccessible` (`GenericLoader.readNestedClassInstance`),
+so the nested type must be a concrete public class with a public no-arg constructor. A
+missing no-arg constructor or an abstract class raises `ValidationInstantiationException`
+(the loader would fail with `NoSuchMethodException` / `InstantiationException`); a non-public
 constructor or class raises `ValidationIllegalAccessException` (the loader would fail with
 `IllegalAccessException`) — both naming the class before any reading starts. The check runs
 after the structure recursion, so unsupported types (a `Float` field, a `Collection`-typed
@@ -472,11 +473,12 @@ the last thing read from the stream).
 - src/main/java/annotate4j/core/validation/exceptions/InaccessibleStructureClassException.java - non-public structure class whose accessors the loader or the dumper would have to invoke
 - src/main/java/annotate4j/core/bin/utils/FieldsBuilder.java - field enumeration used by the validators
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - shared generic container type argument resolution rules (issue 18)
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - the cache the loader takes the no-argument constructor of a nested type from (one value per class)
 - src/test/java/annotate4j/core/tests/validation/ValidatorTest.java - TestNG validation test
 - src/test/java/annotate4j/core/tests/validation/NestedContainerTraversalValidationTest.java - TestNG test: nested `Map`/array types are traversed by every validator (issue 19)
 - src/test/java/annotate4j/core/tests/validation/NestedConstructorValidationTest.java - TestNG test: nested types without an accessible no-arg constructor are rejected before load; dump validation skips the check (issue 21)
 - src/test/java/annotate4j/core/tests/utils/CauseException.java - expected-exception annotation for test data
 
 ---
-*Last updated: 2026-12-06*
+*Last updated: 2026-12-11*
 *Areas: annotate4j-core, annotate4j.core.validation*

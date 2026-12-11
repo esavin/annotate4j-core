@@ -54,13 +54,15 @@ is reported as a `ValidationException` subtype from
   valid base case.
   For load validation (issue 21) every nested type that passes the structure recursion is
   additionally checked for instantiability, because the loader creates every nested object
-  through `getDeclaredConstructor().newInstance()` without `setAccessible`: a missing no-arg
-  constructor or an abstract class fails with `ValidationInstantiationException`, a
-  non-public constructor or a non-public class with `ValidationIllegalAccessException`,
-  both naming the class before any reading starts. Unsupported types keep their
-  `UnsupportedTypeException` contract (the check runs after the structure recursion), and a
-  constructor that itself throws is not detectable statically — it stays a load-time
-  `FieldReadException` with the `InvocationTargetException` cause.
+  through the no-argument constructor of its class — what `getDeclaredConstructor()`
+  answers, kept by `MemberCache.noArgConstructor` as one value per class — without
+  `setAccessible`: a missing no-arg constructor or an abstract class fails with
+  `ValidationInstantiationException`, a non-public constructor or a non-public class with
+  `ValidationIllegalAccessException`, both naming the class before any reading starts.
+  Unsupported types keep their `UnsupportedTypeException` contract (the check runs after
+  the structure recursion), and a constructor that itself throws is not detectable
+  statically — it stays a load-time `FieldReadException` with the
+  `InvocationTargetException` cause.
 - A class that declares ordered fields must be public, for load and dump validation alike:
   the loader and the dumper invoke its getters and setters through reflection from the
   library package, which the JVM rejects with an `IllegalAccessException` for a non-public
@@ -182,6 +184,7 @@ is reported as a `ValidationException` subtype from
 - src/main/java/annotate4j/core/validation/ContainerValidator.java - container size checks
 - src/main/java/annotate4j/core/bin/utils/ContainerSizeHelper.java - `@ContainerSize` declaration rules shared with the loader and the dumper (issue 16)
 - src/main/java/annotate4j/core/bin/utils/GenericTypeResolver.java - generic container type argument resolution rules shared with the loader (issue 18)
+- src/main/java/annotate4j/core/bin/utils/MemberCache.java - the cache of the no-argument constructors of the loader, one value per class: the loader creates a nested object through the constructor it answers, which is what the check for instantiability requires (issue 21)
 - src/main/java/annotate4j/core/validation/SetterValidator.java - setter checks
 - src/main/java/annotate4j/core/validation/GetterValidator.java - getter checks
 - src/main/java/annotate4j/core/validation/FieldValidator.java - abstract base holding the field
@@ -252,5 +255,5 @@ The TestNG test `ValidatorTest` reads every class in the `data` packages of
 declared on the sample class is the exception actually thrown.
 
 ---
-*Last updated: 2026-12-06*
+*Last updated: 2026-12-11*
 *Areas: annotate4j-core, annotate4j.core.validation*

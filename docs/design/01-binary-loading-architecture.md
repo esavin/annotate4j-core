@@ -345,6 +345,10 @@ declare its fields. Three rules of the cache keep that true:
   finds `ClassSwitcherImpl.switchClass` right below `Constructor.newInstance` on the
   stack trace of a constructor that throws, and loads a switch to an inheritor with a
   package-private constructor, which a caller of another package fails.
+  The call of the loader is pinned by name as well:
+  `src/test/java/annotate4j/core/bin/loader/ConstructorCallerLoadTest.java` finds
+  `GenericLoader.readNestedClassInstance` right below `Constructor.newInstance` on the
+  stack trace of a constructor that throws.
   Nothing is made accessible (decision K6 of the plan): an abstract class, a
   non-public class, an inaccessible constructor and a constructor that throws fail
   with the same `InstantiationException`, `IllegalAccessException` and
@@ -385,7 +389,10 @@ declare its fields. Three rules of the cache keep that true:
   getter declared by a package-private class of the package of the dumper is invocable
   from `OutputStreamBuilder` and is not from `MemberCache` —
   `src/test/java/annotate4j/core/bin/dump/PackagePrivateGetterDumpTest.java` dumps such
-  a structure through every write that reads a value.
+  a structure through every write that reads a value. The caller is pinned by name as
+  well: `src/test/java/annotate4j/core/bin/dump/GetterCallerDumpTest.java` finds
+  `OutputStreamBuilder` — in the method of each of the fifteen sites — right below
+  `Method.invoke` on the stack trace of a getter that throws.
   The `Method` a lookup returns is shared by every caller of the cache, so a caller must
   not modify it — no `setAccessible`, no other change of its state.
   Storage: a `ClassValue<ConcurrentHashMap<Field, Optional<Method>>>` — one map per
@@ -889,17 +896,21 @@ defaults.
   lookup of the setter that accepts an injected value, which no cache served at all, and
   the other member lookups that no cache served either: of the no-argument constructor
   of a nested structure and of the inheritor of a class switch, and — on the dump side —
-  of the getter of a field for every value the dumper reads. A static
-  cache was
-  once rejected for three defects: an unsynchronised `HashMap` mutated from `load()`, every
+  of the getter of a field for every value the dumper reads. A static cache was once
+  rejected for three defects: an unsynchronised `HashMap` mutated from `load()`, every
   loaded `Field` — and through it the class and its classloader — pinned forever, and the
   cross-contamination of sibling subclasses, because the key was the `Field` while the cached
-  setter was resolved against the instance's runtime class. The member cache meets all three.
-  It is a `ClassValue` with a `ConcurrentHashMap` per class, written only by
-  `computeIfAbsent`, whose entries die with their class; and the runtime class of the
-  instance is part of the key (issue 11), so a sibling subclass never gets the setter resolved
-  for another one. The ordered field arrays are cached the same way (the decision "Ordered
-  fields cached by `Class`, for the life of the class" below).
+  setter was resolved against the instance's runtime class. The member cache meets all three,
+  in two shapes. The ordered field arrays and the caches of the setter of a field, of the
+  setter of an injected value and of the getter of a field are each a `ClassValue` with a
+  `ConcurrentHashMap` per class, written only by `computeIfAbsent`, whose entries die with
+  their class; there the runtime class of the instance is the class that owns the map and,
+  for the setter and the getter, part of the key (issue 11), so a sibling subclass never
+  gets the setter resolved for another one. The cache of the no-argument constructor has
+  the other shape: a `ClassValue` whose `computeValue` does the lookup, one value per class
+  — at most one computation per racing thread —, with no map and no key, because the
+  answer depends on the class alone. The ordered field arrays are cached the first way
+  (the decision "Ordered fields cached by `Class`, for the life of the class" below).
 - **Ordered fields cached by `Class`, for the life of the class** —
   `buildFields(Object, Object)` runs once per nested object of a load, so its result is computed
   once per (instance class, parent class) pair and kept in `MemberCache`: a `ClassValue` with
