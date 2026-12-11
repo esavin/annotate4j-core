@@ -45,6 +45,18 @@ import java.util.Map;
  * own, to ask the cache for every value — by a lower bound: a change that asks the cache
  * once more passes, a site that bypasses the cache fails and names itself by its case.
  *
+ * <p><b>What the counters can not see.</b> Two mutants pass every test of the suite: a
+ * site that asks the cache and then looks the getter up by itself anyway —
+ * {@code getterOf} calling {@code ReflectionHelper.getGetter} right after
+ * {@code MemberCache.getter} —, and a lookup that builds the name {@code getX} again on
+ * every call, outside the computation of the cache
+ * ({@code ReflectionHelper.getGetterName} moved out of the computation of a pair): the
+ * ask is counted and the pair is resolved once either way. The code is right — the name
+ * is built once per pair, in the computation, and the sites use what the cache answers
+ * and look nothing up but on the path of a cached miss —; nothing in the suite fails if
+ * the lookup or the building of the name returns to a site, so only the measurement of
+ * the dump time on the stand guards against it.
+ *
  * <p>What the cache must not change is pinned beside the counters: a field without a
  * getter fails every dump with the same message and the genuine
  * {@code NoSuchMethodException} of the JDK as the cause — the miss is a cached answer, the
