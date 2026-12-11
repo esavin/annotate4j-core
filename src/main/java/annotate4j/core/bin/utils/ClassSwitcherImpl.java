@@ -29,9 +29,9 @@ public class ClassSwitcherImpl<T, V extends T> implements ClassSwitcher<T, V> {
      * stays here — {@code Constructor.newInstance} checks access against its caller —
      * and so does the failure: a class without a no-argument constructor, an abstract
      * class, an inaccessible constructor and a constructor that throws fail every
-     * switch with the same {@link ResolveException}
-     * and the same cause as before the cache; on a cached miss the lookup runs once
-     * more, so that the {@code NoSuchMethodException} of the JDK itself is the cause.
+     * switch with the same {@link ResolveException} and the same cause as before the
+     * cache; on a cached miss the lookup runs once more, so that the
+     * {@code NoSuchMethodException} of the JDK itself is the cause.
      */
     public V switchClass(T object, Map<String, Object> injectedVariable) throws ResolveException {
         if (!ReflectionHelper.isDirectImplementsOrExtends(object.getClass(), HasSubclass.class)) {

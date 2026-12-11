@@ -86,11 +86,12 @@ public class SupportedTypeValidator implements Validator {
 
     /**
      * Issue 21: the loader creates every nested object — a nested structure field, a
-     * {@code List}/{@code Map} entry, an array component — through
-     * {@code getDeclaredConstructor().newInstance()} ({@code GenericLoader.readNestedClassInstance},
-     * {@code GenericLoader.readContainerEntry}), invoked from the loader's package
-     * without {@code setAccessible}. A nested type must therefore be a concrete public
-     * class with a public no-arg constructor. A missing no-arg constructor or an
+     * {@code List}/{@code Map} entry, an array component — through the no-argument
+     * constructor of its class, which {@code MemberCache.noArgConstructor} keeps as one
+     * value per class — what {@code Class.getDeclaredConstructor()} answers — and
+     * {@code GenericLoader.readNestedClassInstance} instantiates from the loader's
+     * package without {@code setAccessible}. A nested type must therefore be a concrete
+     * public class with a public no-arg constructor. A missing no-arg constructor or an
      * abstract class is reported as {@code ValidationInstantiationException} (the loader
      * would fail with {@code NoSuchMethodException} or {@code InstantiationException});
      * a non-public constructor or class is reported as

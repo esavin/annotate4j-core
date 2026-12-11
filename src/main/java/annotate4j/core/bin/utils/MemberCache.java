@@ -21,12 +21,14 @@ import java.util.concurrent.atomic.LongAdder;
  * result that depends on classes alone — the ordered field array of a class pair, the
  * setter of a field, the setter that accepts an injected value, the no-argument
  * constructor of a class, the getter of a field — is resolved once and reused by every
- * further call, for the life of the classes. One policy serves every cache: the key is
- * a {@link Class} object, the entries live in a {@link ClassValue} and die together with
- * the class, a value is created only by {@link ConcurrentHashMap#computeIfAbsent} or,
- * where there is no map, by the {@link ClassValue} itself, a stored value is never
- * modified, a failure records no entry — and no lookup of this class pins a class or
- * its classloader.
+ * further call, for the life of the classes; "once" is one cached value, and for the
+ * no-argument constructor — the one cache without a map — it is one value per class,
+ * with at most one computation per racing thread (see "Thread safety" below). One policy
+ * serves every cache: the key is a {@link Class} object, the entries live in a
+ * {@link ClassValue} and die together with the class, a value is created only by
+ * {@link ConcurrentHashMap#computeIfAbsent} or, where there is no map, by the
+ * {@link ClassValue} itself, a stored value is never modified, a failure records no
+ * entry — and no lookup of this class pins a class or its classloader.
  *
  * <p><b>The ordered fields of a structure class.</b> The array of the {@link Field}s
  * that carry {@link FieldOrder}, ordered by index, of one instance class and its
@@ -50,9 +52,8 @@ import java.util.concurrent.atomic.LongAdder;
  * Not every lookup of a setter goes through the cache: the setter of a list the loader
  * creates is looked up by {@code readList} itself — by the type {@code List}, not by the
  * type of the field — on every read that creates the list, and the validators look their
- * setters up on their own.
- * The runtime class is part of the key (issue 11): sibling subclasses may declare their
- * own setter for a field inherited from a common parent.
+ * setters up on their own. The runtime class is part of the key (issue 11): sibling
+ * subclasses may declare their own setter for a field inherited from a common parent.
  * The cache returns the {@link Method}; it never invokes it — the access check of
  * {@code Method.invoke} is made against the caller, so the invocation stays in the class
  * that makes it today. The {@link Method} is shared by every caller of the cache:
@@ -76,10 +77,11 @@ import java.util.concurrent.atomic.LongAdder;
  * element — and the one {@code ClassSwitcherImpl.switchClass} invokes to create the
  * inheritor of a class switch: the constructor the class itself declares that takes no
  * parameter, whatever its accessibility. It is looked up when a class is met for the
- * first time — with {@code Class.getDeclaredConstructor()} — and the answer is reused
- * by every further nested instance, of the same load tree, of a later load, from any
- * thread. Without the cache the lookup ran for every nested instance of every load and
- * for every instance of an inheritor.
+ * first time — with {@code Class.getDeclaredConstructor()} —; a class has one value,
+ * computed at most once per racing thread, and the answer is reused by every further
+ * nested instance, of the same load tree, of a later load, from any thread. Without the
+ * cache the lookup ran for every nested instance of every load and for every instance
+ * of an inheritor.
  * "The class has no no-argument constructor" is an answer of the cache like any other
  * and never a failure of the cache: the load and the switch still fail on every
  * instance, with the exception of the lookup the caller repeats on that path (see
@@ -103,11 +105,11 @@ import java.util.concurrent.atomic.LongAdder;
  * {@code SkipBytes.fieldName()}) is looked up by its name, with no {@code Field} in
  * hand, by the dumper and by the loader alike; and so are the getters of a map and of a
  * list the loader fills, of an injected value, of the field copy of a class switch and
- * those of the validators.
- * The cache returns the {@link Method}; it never invokes it — the access check of
- * {@code Method.invoke} is made against the caller, so the invocation stays in the class
- * that makes it today. The {@link Method} is shared by every caller of the cache:
- * nobody modifies it — no {@code setAccessible}, no other change of its state.
+ * those of the validators. The cache returns the {@link Method}; it never invokes it —
+ * the access check of {@code Method.invoke} is made against the caller, so the
+ * invocation stays in the class that makes it today. The {@link Method} is shared by
+ * every caller of the cache: nobody modifies it — no {@code setAccessible}, no other
+ * change of its state.
  *
  * <p><b>For how long, and what keeps no class alive.</b> For the life of the class. The
  * entries of the ordered fields live in a {@link ClassValue}: one map per instance
@@ -815,10 +817,11 @@ public final class MemberCache {
      * nested instance and {@code ClassSwitcherImpl.switchClass} for every instance of
      * an inheritor before the cache is unchanged and lives here now.
      *
-     * <p>The constructor is looked up when the class is met for the first time, and the
-     * answer is reused by every further nested instance — the next instance in the same
-     * load tree, a later load, another thread. The cache returns the constructor, it
-     * does not instantiate: the access check of
+     * <p>The constructor is looked up when the class is met for the first time: one value
+     * per class, at most one computation per racing thread (see "Thread safety" in the
+     * class comment), and the answer is reused by every further nested instance — the
+     * next instance in the same load tree, a later load, another thread. The cache
+     * returns the constructor, it does not instantiate: the access check of
      * {@code Constructor.newInstance} is made against the caller, so the instantiation
      * stays in the class that makes it today. Every call counts in
      * {@link #constructorRequests}, the calls that resolve and the calls that reuse
