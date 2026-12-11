@@ -187,13 +187,41 @@ public abstract class GenericLoader implements Loader, Cloneable {
      * throws, so on a cached miss the lookup runs once more and its exception reaches the
      * {@code catch} of the read.
      *
+     * <p><b>A field that does not belong to the instance is answered by the lookup by
+     * name.</b> The cache rejects a {@link Field} whose declaring class is not an
+     * ancestor of the runtime class of the instance before anything is touched — a rule
+     * of lifetime of the cache, which keeps it. On every path of the library the field
+     * is one of the ordered fields of the instance the loader held when {@code load()}
+     * began, and the instance does not change before {@code load()} returns: a nested
+     * structure and the inheritor of a class switch are loaded by clones. The pair can be
+     * rejected only when {@code load} is re-entered on this loader in the middle of a
+     * structure — a subclass may load an element it created with
+     * {@code load(element, null)} from its override of
+     * {@code readContainerEntry(Class, Field)} instead of leaving it to
+     * {@code readClassInstance(Class)} and a clone —, which replaces {@code instance}:
+     * the fields of the outer structure that remain to be read are then asked for the
+     * element. Such a pair gets what the reads answered before the cache — the lookup
+     * by name against the class of the instance, uncached: it throws the
+     * {@code NoSuchMethodException} into the {@code catch} of the read, or it finds a
+     * setter of the same name of the other class, which is invoked on the instance.
+     * {@code InputStreamLoader.readField} answers the same way. Nothing is stored for
+     * the pair and no counter of the cache moves.
+     *
      * @param f the field whose value was read
      * @return the setter of the field on the runtime class of the instance
      * @throws NoSuchMethodException the exception of the reflective lookup, when the
      *         runtime class has no setter for the field
      */
     private Method setterOf(Field f) throws NoSuchMethodException {
-        Method setter = MemberCache.setter(instance.getClass(), f);
+        Method setter;
+        try {
+            setter = MemberCache.setter(instance.getClass(), f);
+        } catch (IllegalArgumentException e) {
+            // the field does not belong to the runtime class of the instance (see the
+            // comment above): the lookup by name, uncached, as before the cache — it
+            // throws the NoSuchMethodException of the JDK into the catch of the read
+            return ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+        }
         if (setter == null) {
             // a cached miss: the lookup throws the NoSuchMethodException of the JDK
             setter = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());

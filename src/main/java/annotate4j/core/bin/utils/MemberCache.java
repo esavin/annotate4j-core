@@ -145,7 +145,11 @@ import java.util.concurrent.atomic.LongAdder;
  * the library the field comes from the ordered fields of the very instance, so the
  * check never fires there. It keeps a foreign field out of the map of a class that
  * never dies — {@code String}, {@code Object}, a primitive — where it would keep the
- * class that declares it, and that class's classloader, alive forever.</li>
+ * class that declares it, and that class's classloader, alive forever. The one way to
+ * make it fire — a subclass that re-enters {@code load} on one loader or {@code dump}
+ * on one builder, so that a site asks for the field of another instance — is answered
+ * at the sites, with the lookup by name they ran before the cache: nothing of such a
+ * pair reaches the cache.</li>
  * <li><b>A method belongs to the same hierarchy as its field.</b> The setter is declared
  * by the target class or by one of its ancestors, like the field, and takes the type of
  * the field as its parameter, which the ordered fields of the same class hold as well;
@@ -457,7 +461,8 @@ public final class MemberCache {
      * must be {@code target} itself or a superclass or an interface of it; any other field
      * is rejected before anything is touched, with an {@link IllegalArgumentException}.
      * Such a call is not a path of the library. Nothing is stored then: not even the map
-     * of the target class is created, no lookup runs, no counter moves.
+     * of the target class is created, no lookup runs, no counter moves. The sites of the
+     * loader turn the rejection into the lookup by name they ran before the cache.
      *
      * @param target the runtime class of the instance the setter is invoked on
      * @param field  a field declared by {@code target} or by one of its ancestors
@@ -894,7 +899,8 @@ public final class MemberCache {
      * must be {@code target} itself or a superclass or an interface of it; any other field
      * is rejected before anything is touched, with an {@link IllegalArgumentException}.
      * Such a call is not a path of the library. Nothing is stored then: not even the map
-     * of the target class is created, no lookup runs, no counter moves.
+     * of the target class is created, no lookup runs, no counter moves. The one site of
+     * the dumper turns the rejection into the lookup by name it ran before the cache.
      *
      * @param target the runtime class of the instance the getter is invoked on
      * @param field  a field declared by {@code target} or by one of its ancestors

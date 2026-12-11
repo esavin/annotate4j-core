@@ -274,6 +274,17 @@ declare its fields. Three rules of the cache keep that true:
     field comes from the ordered fields of the very instance. An entry of a foreign field
     in the map of a class that never dies would pin the class that declares it, and that
     class's class loader.
+    The pair can be rejected only when `load` is re-entered on the same loader in the
+    middle of a structure — a subclass loading an element it created with
+    `load(element, null)` from its `readContainerEntry` hook instead of leaving it to a
+    clone —, which replaces `instance`: a nested structure and the inheritor of a class
+    switch are loaded by clones otherwise. `setterOf` and `readField` answer the
+    rejection with the lookup by name, uncached: what the reads did before the cache —
+    the `FieldReadException` of a missing setter with the FINE line of issue 12, or a
+    setter of the same name of the other class, invoked on the instance. The field copy
+    of `CastHelperImpl.cast` can meet no rejected pair: the inheritor is an instance of
+    the class of the parent object and the fields are those of the hierarchy of the
+    parent.
   - *A cached miss fails exactly as the lookup did.* "No setter" is a cached answer. Where
     it is a failure (`readString`, `readClassInstance(Field)`, `readArray`, `readMap`, the
     field copy of a class switch) the caller repeats the reflective lookup on that path,

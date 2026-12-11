@@ -218,6 +218,7 @@ injects the values through the JavaBean setters.
 - src/test/java/annotate4j/core/bin/loader/PackagePrivateConstructorLoadTest.java - TestNG test: the instantiation of a nested structure stays in the package of the loader — a nested structure whose public class has a package-private no-argument constructor is instantiated by the loader, which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/bin/loader/PackagePrivateSetterLoadTest.java - TestNG test: the invocation of a setter stays in the package of the loader — a public setter declared by a package-private class of `annotate4j.core.bin.loader` is invoked by every read that invokes a setter (a number, a `String`, a nested structure, an array, a map the loader creates, an injected value), which would fail with an access error from a class of another package
 - src/test/java/annotate4j/core/tests/loader/SetterCacheMissingSetterTest.java - TestNG test: a missing setter fails every path (String, nested structure, array, Map, the field copy of a class switch) with the same message and the genuine `NoSuchMethodException` cause — thrown by the lookup itself, a distinct object per failure — and is logged at `FINE` once per field read while a pre-initialized container is filled in place
+- src/test/java/annotate4j/core/tests/loader/SetterCacheReentrantLoadTest.java - TestNG test: a load re-entered on the same loader — a subclass loads the element it created with `load(element, null)` from `readContainerEntry` instead of leaving it to a clone — makes the remaining fields of the outer structure be asked for the instance of the element; the cache rejects the pair, and `readField` and `setterOf` answer with the lookup by name, uncached, exactly as the base of stage B did: the `FieldReadException` with the genuine cause or the failure at the point of use, the `FINE` line of issue 12, or a setter of the same name of the element class invoked on the element
 - src/test/java/annotate4j/core/tests/loader/PreinitializedContainerContractTest.java - TestNG test: the pre-initialized container contract — in-place append without a setter, immutable containers rejected with a managed `FieldReadException`, a null getter without a setter fails fast, `dump(load(...))` coordination with the issue-06 size check (issue 28)
 
 - src/test/java/annotate4j/core/tests/loader/ClassSwitchInjectionPreservesStreamValuesTest.java - TestNG test: a class switch does not overwrite the values a structure read from the stream, neither a field named like an injected variable nor a root field read after its `@Inject` declaration
@@ -313,7 +314,11 @@ settable fails later with `FieldReadException("Can not invoke setter for field "
 + ": method not found")` instead of at lookup time; a public JavaBean setter is still
 mandatory for the value to be stored. Every path that needs the setter keeps failing with the
 same `FieldReadException` message and the same `NoSuchMethodException` cause as without the
-cache.
+cache. The cache rejects a field whose declaring class is not an ancestor of the runtime
+class of the instance — a pair that only a `load` re-entered on the same loader in the middle
+of a structure can produce — and `readField` and `setterOf` answer the rejection with the
+lookup by name, uncached, as the reads answered before the cache (see the
+[Binary Loading Architecture](../design/01-binary-loading-architecture.md)).
 
 A nested structure is instantiated by `GenericLoader.readNestedClassInstance(Class)`: the
 no-argument constructor of the class, public or not, comes from

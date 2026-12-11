@@ -54,7 +54,20 @@ public class InputStreamLoader extends GenericLoader {
         // class, field) pair — the runtime class is part of the key (issue 11): sibling
         // subclasses may declare their own setters for a field inherited from a common
         // parent
-        Method m = MemberCache.setter(instance.getClass(), f);
+        Method m;
+        try {
+            m = MemberCache.setter(instance.getClass(), f);
+        } catch (IllegalArgumentException e) {
+            // the field does not belong to the runtime class of the instance: the cache
+            // rejects the pair before anything is touched (see setterOf for the one way
+            // it can happen). The answer is the lookup by name, uncached, as before the
+            // cache; a missing setter is reported by the FINE line below
+            try {
+                m = ReflectionHelper.getSetter(instance.getClass(), f.getName(), f.getType());
+            } catch (NoSuchMethodException missing) {
+                m = null;
+            }
+        }
         if (m == null && log.isLoggable(Level.FINE)) {
             try {
                 // the cache answers "no setter" only when this lookup throws, so it is run

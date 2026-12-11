@@ -30,6 +30,15 @@ public class CastHelperImpl implements CastHelper {
      * {@code CastException}, caused by the {@code NoSuchMethodException} of the
      * reflective lookup.
      *
+     * <p>The rejection of the cache can not be met here. {@link MemberCache#setter}
+     * refuses a {@link Field} whose declaring class is not an ancestor of the class it
+     * is asked for, but the inheritor is an instance of the class of {@code parent} —
+     * checked above, before anything is looked up — or of a subclass of it, and the
+     * fields are those of the hierarchy of {@code parent}: every one of them is declared
+     * by the class of the inheritor or by an ancestor of it. The other sites of the
+     * lookup, {@code GenericLoader.setterOf} and {@code InputStreamLoader.readField},
+     * answer a rejected pair with the lookup by name; this copy needs no such answer.
+     *
      * @param parent    parent object
      * @param inheritor inherit object
      * @return inheritor type instance
