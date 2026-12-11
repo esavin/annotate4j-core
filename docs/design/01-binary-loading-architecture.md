@@ -232,7 +232,7 @@ declare its fields. Three rules of the cache keep that true:
     instance and `ClassSwitcherImpl.switchClass` for every instance of an inheritor;
   - the getter of a field — the fifteen sites of `OutputStreamBuilder`, all through
     `getterOf(Field)`, for every value they read.
-  A cached miss is the one case in which such a site looks the member up itself: it repeats
+  A cached miss and a rejected pair — described below — are the two cases in which such a site looks the member up itself: it repeats
   the reflective lookup on that path, as the bullets on a cached miss below say. Other
   lookups go through no cache at all, and no request counter counts them: the setter of a
   list the loader creates, which `readList` looks up by `List.class` — not by the type of
@@ -274,10 +274,11 @@ declare its fields. Three rules of the cache keep that true:
     field comes from the ordered fields of the very instance. An entry of a foreign field
     in the map of a class that never dies would pin the class that declares it, and that
     class's class loader.
-    The pair can be rejected only when `load` is re-entered on the same loader in the
-    middle of a structure — a subclass loading an element it created with
-    `load(element, null)` from its `readContainerEntry` hook instead of leaving it to a
-    clone —, which replaces `instance`: a nested structure and the inheritor of a class
+    The pair can be rejected when `instance` is replaced in the middle of a structure
+    — in practice by a subclass that re-enters `load` on the same loader, loading an
+    element it created with `load(element, null)` from its `readContainerEntry` hook
+    instead of leaving it to a clone, or by a subclass calling `setInstance(…)` from a
+    hook —: a nested structure and the inheritor of a class
     switch are loaded by clones otherwise. `setterOf` and `readField` answer the
     rejection with the lookup by name, uncached: what the reads did before the cache —
     the `FieldReadException` of a missing setter with the FINE line of issue 12, or a
@@ -411,9 +412,10 @@ declare its fields. Three rules of the cache keep that true:
     method, that `setter` applies. An entry of a foreign field in the map of a class
     that never dies would pin the class that declares it, and that class's class loader.
     On every path of the library the field is one of the ordered fields of the very
-    instance. The pair can be rejected only when `OutputStreamBuilder.dump` is re-entered
-    on the same builder — a subclass calling it from its `writeListElement` hook for an
-    element instead of leaving the element to a child builder —, and `getterOf` answers
+    instance. The pair can be rejected when `instance` is replaced in the middle of a dump — in
+    practice by a subclass that re-enters `dump` on the same builder, calling it from its
+    `writeListElement` hook for an element instead of letting the element to a child
+    builder — and `getterOf` answers
     the rejection with the lookup by name, uncached: what every site did before the
     cache, the `FieldWriteException` of a missing getter or a getter of the same name
     of the other class.
@@ -477,7 +479,7 @@ Setters are resolved once per (runtime class, `Field`) pair by `MemberCache.sett
 before the field is read, and the reads that store a value through a setter —
 `GenericLoader.readString`, `readClassInstance(Field)`, `readArray`, `readMap` when it created
 the container, and the field copy of `CastHelperImpl.cast` — ask it for the same pair and get
-the same `Method`; before the cache the first two looked the setter up once per load tree and
+the same `Method`; before the cache `readString` looked the setter up once per load tree and
 the others on every single read.
 The per-instance setter map of issue 08 is gone; its two reasons to live in the instance are
 met by the cache. The resolved setter depends on the runtime class of the instance

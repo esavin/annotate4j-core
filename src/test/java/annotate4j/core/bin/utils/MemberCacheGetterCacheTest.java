@@ -53,7 +53,7 @@ import java.util.Map;
  * ({@code ReflectionHelper.getGetterName} moved out of the computation of a pair): the
  * ask is counted and the pair is resolved once either way. The code is right — the name
  * is built once per pair, in the computation, and the sites use what the cache answers
- * and look nothing up but on the path of a cached miss —; nothing in the suite fails if
+ * and look nothing up but on the path of a cached miss or of a rejected pair —; nothing in the suite fails if
  * the lookup or the building of the name returns to a site, so only the measurement of
  * the dump time on the stand guards against it.
  *

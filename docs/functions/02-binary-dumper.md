@@ -301,8 +301,8 @@ value before the writer does. Before the cache the fifteen call sites ran
 of the name — for every value. The invocation of the getter stays in `OutputStreamBuilder`,
 which the access check of `Method.invoke` requires of the caller. The cache rejects a field
 whose declaring class is not an ancestor of the runtime class of the instance — a pair that
-only a `dump` re-entered on the same builder can produce, since a nested value is written by
-a child builder — and `getterOf` answers the rejection with the lookup by name, uncached, as
+arises when `instance` is replaced in the middle of a dump — in practice by a `dump`
+re-entered on the same builder, since a nested value is written by a child builder — and `getterOf` answers the rejection with the lookup by name, uncached, as
 every site answered before the cache: the `FieldWriteException` of a missing getter, or a
 getter of the same name of the other class. Two lookups are not
 (class, field) lookups and stay as they were: the getter of a counter field, looked up by
